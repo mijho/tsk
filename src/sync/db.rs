@@ -63,6 +63,7 @@ pub const SCHEMA_VERSION: u32 = MIGRATIONS.len() as u32;
 
 #[derive(Debug)]
 pub enum DbError {
+    Io(std::io::Error),
     Sqlite(rusqlite::Error),
     /// The database was written by a newer `tsk-sync`.
     Newer {
@@ -78,6 +79,7 @@ pub enum DbError {
 impl fmt::Display for DbError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Io(error) => write!(f, "database file error: {error}"),
             Self::Sqlite(error) => write!(f, "database error: {error}"),
             Self::Json(error) => write!(f, "stored JSON error: {error}"),
             Self::Corrupt(reason) => f.write_str(reason),
@@ -100,9 +102,20 @@ impl From<rusqlite::Error> for DbError {
 
 /// Open (creating it if needed) and migrate the database at `path`.
 pub fn open(path: &Path) -> Result<Connection, DbError> {
+    #[cfg(unix)]
+    let file = crate::fsperm::open_lock_file(path).map_err(DbError::Io)?;
     let mut connection = Connection::open(path)?;
     // Refuse a newer database before changing anything about it, journal mode included.
     check_version(&connection)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = file.metadata().map_err(DbError::Io)?.permissions().mode();
+        if mode & 0o177 != 0 {
+            file.set_permissions(std::fs::Permissions::from_mode(mode & 0o600))
+                .map_err(DbError::Io)?;
+        }
+    }
     connection.pragma_update(None, "journal_mode", "WAL")?;
     connection.pragma_update(None, "foreign_keys", true)?;
     migrate(&mut connection)?;
@@ -141,6 +154,32 @@ pub fn migrate(connection: &mut Connection) -> Result<(), DbError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn database_and_wal_are_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!("tsk-sync-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(dir.clone());
+        let path = dir.join("authority.db");
+        let connection = open(&path).unwrap();
+        for file in ["authority.db", "authority.db-wal", "authority.db-shm"] {
+            let mode = std::fs::metadata(dir.join(file))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600, "{file}");
+        }
+        drop(connection);
+    }
 
     fn tables(connection: &Connection) -> Vec<String> {
         let mut statement = connection

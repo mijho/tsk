@@ -80,6 +80,7 @@ impl SyncServer {
                 ),
                 Err(error) => failed(&error),
             },
+            (_, "/health") => method_not_allowed("GET"),
             _ => self.authorized(request),
         }
     }
@@ -112,6 +113,9 @@ impl SyncServer {
                 }),
             ),
             (Method::Get, url) if url == "/ops" || url.starts_with("/ops?") => self.get_ops(url),
+            (_, "/ops") => method_not_allowed("GET, POST"),
+            (_, "/snapshot") => method_not_allowed("GET"),
+            (_, url) if url.starts_with("/ops?") => method_not_allowed("GET"),
             _ => text(404, "not found"),
         }
     }
@@ -296,6 +300,11 @@ fn text(status: u16, body: &str) -> Reply {
     Response::from_string(body).with_status_code(status)
 }
 
+fn method_not_allowed(allow: &'static str) -> Reply {
+    text(405, "method not allowed")
+        .with_header(Header::from_bytes("Allow", allow).expect("valid Allow header"))
+}
+
 #[cfg(test)]
 mod tests {
     use std::io::Write;
@@ -406,6 +415,29 @@ mod tests {
         );
         assert_eq!(request(addr, Some(&token), "GET", "/nope", "").0, 404);
         serving.join().expect("server thread");
+    }
+
+    #[test]
+    fn known_routes_refuse_wrong_methods() {
+        let mut db = rusqlite::Connection::open_in_memory().unwrap();
+        super::super::db::migrate(&mut db).unwrap();
+        let token = super::super::tokens::add_owner(&db).unwrap();
+        let mut server =
+            SyncServer::bind("127.0.0.1:0".parse().unwrap(), Authority::load(db).unwrap()).unwrap();
+        let addr = server.local_addr();
+        let serving = std::thread::spawn(move || {
+            for _ in 0..3 {
+                server.serve_one().unwrap();
+            }
+        });
+        for (method, route) in [
+            ("PUT", "/ops"),
+            ("POST", "/snapshot"),
+            ("POST", "/ops?after=0"),
+        ] {
+            assert_eq!(request(addr, Some(&token), method, route, "").0, 405);
+        }
+        serving.join().unwrap();
     }
 
     #[test]
