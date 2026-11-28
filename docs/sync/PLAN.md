@@ -100,8 +100,10 @@ claim is refused. A stale claim is flagged, never auto-released (human status is
   carries `X-Tsk-Protocol: <n>`; a missing, malformed, repeated, lower-than-minimum, or
   higher-than-server value answers 426 `{"error", "client", "minimum", "server"}`, before
   the token is checked. `/health` reports `protocol_version` and `min_protocol_version`.
-- Runs as a systemd unit on the VM; exe.dev's proxy fronts HTTPS. Backup: SQLite
-  `.backup` on a timer to the VM disk plus off-VM copy.
+- Runs under systemd on the VM. Buffered ingress keeps partial uploads and slow
+  readers away from the authority worker. Exe.dev fronts HTTPS; CLI clients can
+  use an SSH tunnel. See `deploy/tsk-sync/README.md` for installation, the
+  SQLite backup timer, private off-VM copies and restore.
 
 ## Phases
 

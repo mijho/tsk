@@ -1,0 +1,3 @@
+[server]
+listen = "127.0.0.1:17878"
+database = "/var/lib/tsk-sync/authority.db"

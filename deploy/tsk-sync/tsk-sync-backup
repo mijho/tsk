@@ -1,0 +1,14 @@
+#!/bin/sh
+set -eu
+umask 077
+state=${STATE_DIRECTORY:?systemd state directory is required}
+[ -f "$state/authority.db" ]
+cd "$state"
+mkdir -p backups
+backup=$(mktemp backups/.authority.XXXXXX)
+trap 'rm -f -- "$backup"' EXIT
+sqlite3 -batch -bail -readonly authority.db ".timeout 5000" ".backup $backup"
+check=$(sqlite3 -batch -bail -readonly "$backup" 'PRAGMA integrity_check;')
+[ "$check" = ok ]
+mv -f -- "$backup" "backups/authority-$(date -u +%F).db"
+find backups -maxdepth 1 -type f -name 'authority-????-??-??.db' -mtime +14 -delete

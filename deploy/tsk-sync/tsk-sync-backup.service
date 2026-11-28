@@ -1,0 +1,15 @@
+[Unit]
+Description=Take a consistent SQLite snapshot of the tsk workspace
+
+[Service]
+Type=oneshot
+User=tsk-sync
+Group=tsk-sync
+UMask=0077
+StateDirectory=tsk-sync
+StateDirectoryMode=0700
+ExecStart=/usr/local/libexec/tsk-sync-backup
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true

@@ -1,0 +1,19 @@
+[Unit]
+Description=Buffered HTTP ingress for tsk-sync
+Requires=tsk-sync.service
+After=tsk-sync.service
+
+[Service]
+User=tsk-sync
+Group=tsk-sync
+RuntimeDirectory=tsk-sync-proxy
+RuntimeDirectoryMode=0700
+ExecStart=/usr/sbin/nginx -c /etc/tsk-sync/nginx.conf -g 'daemon off;'
+Restart=on-failure
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target

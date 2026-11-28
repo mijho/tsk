@@ -1,0 +1,19 @@
+[Unit]
+Description=tsk shared workspace authority
+After=network.target
+
+[Service]
+User=tsk-sync
+Group=tsk-sync
+StateDirectory=tsk-sync
+StateDirectoryMode=0700
+UMask=0077
+ExecStart=/usr/local/bin/tsk-sync serve /etc/tsk-sync/tsk-sync.toml
+Restart=on-failure
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target
