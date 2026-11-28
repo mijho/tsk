@@ -63,7 +63,10 @@ impl PlanResult {
 struct Created {
     i: usize,
     id: Uuid,
-    number: u64,
+    /// `null` while the create is queued offline; `provisional` then names it.
+    number: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    provisional: Option<String>,
     title: String,
 }
 
@@ -72,8 +75,13 @@ struct Created {
 struct Existing {
     i: usize,
     id: Uuid,
-    number: u64,
+    number: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    provisional: Option<String>,
     title: String,
+    /// The matched task had no authority number when the plan ran.
+    #[serde(skip)]
+    pending: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -117,9 +125,11 @@ struct ResolvedPlanItem {
 /// Result of one accepted flag add.
 #[derive(Debug)]
 pub enum FlagAddResult {
+    /// `number` is `None` while the create is queued offline: the CLI shows it as
+    /// [`provisional`].
     Created {
         id: Uuid,
-        number: u64,
+        number: Option<u64>,
         title: String,
         project: Option<String>,
         project_title: Option<String>,
@@ -127,12 +137,20 @@ pub enum FlagAddResult {
     },
     Existing {
         id: Uuid,
-        number: u64,
+        number: Option<u64>,
         title: String,
         project: Option<String>,
         project_title: Option<String>,
         assignee: Option<Assignee>,
     },
+}
+
+/// The `T~` label a task with id `id` shows until it has a number.
+pub fn provisional(id: Uuid) -> String {
+    format!(
+        "T~{}",
+        &id.simple().to_string()[..crate::domain::PROVISIONAL_DIGITS]
+    )
 }
 
 /// Create one headless task, or report a non-soft-deleted match without changing it.
@@ -212,9 +230,7 @@ pub fn run(input: FlagAdd) -> Result<FlagAddResult, AddError> {
         ) {
             Ok(FlagAddResult::Existing {
                 id: task.id,
-                number: task
-                    .number
-                    .expect("loaded tasks receive a number before CLI presentation"),
+                number: task.number,
                 title: task.title.clone(),
                 project: scope_project(&task.scope),
                 project_title: scope_title(domain, &task.scope),
@@ -241,10 +257,7 @@ pub fn run(input: FlagAdd) -> Result<FlagAddResult, AddError> {
                 return Ok((Err(AddError::Store(error.to_string())), false));
             }
             domain.assign_numbers_for_persistence();
-            let number = domain
-                .get(id)
-                .and_then(|task| task.number)
-                .expect("new tasks receive a number while the store lock is held");
+            let number = domain.get(id).and_then(|task| task.number);
             Ok(FlagAddResult::Created {
                 id,
                 number,
@@ -259,8 +272,15 @@ pub fn run(input: FlagAdd) -> Result<FlagAddResult, AddError> {
     })
     .map_err(AddError::Store)?;
     let mut result = result?;
-    if let FlagAddResult::Created { id, number, .. } = &mut result {
-        replace_number(&numbers, *id, number)?;
+    match &mut result {
+        FlagAddResult::Created { id, number, .. } => {
+            *number = numbers.number(*id, *number).map_err(AddError::Store)?;
+        }
+        // A match against a pending create gets its number as the authority settles it.
+        FlagAddResult::Existing { id, number, .. } if number.is_none() => {
+            *number = numbers.number(*id, None).unwrap_or(None);
+        }
+        FlagAddResult::Existing { .. } => {}
     }
     Ok(result)
 }
@@ -303,6 +323,14 @@ pub fn run_plan(
         failed.extend(resolution_failures);
         let mut created = Vec::with_capacity(resolved.len());
         let mut existing = Vec::new();
+        // Numbers the working copy had before this plan: anything else it numbers here is
+        // a placeholder until the authority (or the local store) settles it.
+        let numbered: std::collections::BTreeSet<Uuid> = domain
+            .tasks()
+            .iter()
+            .filter(|task| task.number.is_some())
+            .map(|task| task.id)
+            .collect();
         for item in resolved {
             if let TaskScope::Project { path } = &item.scope {
                 if domain.is_project_archived(path) {
@@ -345,10 +373,10 @@ pub fn run_plan(
                 existing.push(Existing {
                     i: item.i,
                     id: task.id,
-                    number: task
-                        .number
-                        .expect("loaded tasks receive a number before CLI presentation"),
+                    number: task.number,
+                    provisional: None,
                     title: item.title,
+                    pending: !numbered.contains(&task.id),
                 });
                 continue;
             }
@@ -370,14 +398,12 @@ pub fn run_plan(
                 .apply_local(&current_actor(), intent)
                 .expect("plan items are validated before domain creation");
             domain.assign_numbers_for_persistence();
-            let number = domain
-                .get(id)
-                .and_then(|task| task.number)
-                .expect("new tasks receive a number while the store lock is held");
+            let number = domain.get(id).and_then(|task| task.number);
             created.push(Created {
                 i: item.i,
                 id,
                 number,
+                provisional: None,
                 title: item.title,
             });
         }
@@ -396,29 +422,21 @@ pub fn run_plan(
     })
     .map_err(AddError::Store)?;
     for item in &mut result.created {
-        replace_number(&numbers, item.id, &mut item.number)?;
+        item.number = numbers
+            .number(item.id, item.number)
+            .map_err(AddError::Store)?;
+        item.provisional = item.number.is_none().then(|| provisional(item.id));
     }
     for item in &mut result.existing {
-        if let Some(&number) = numbers.as_ref().and_then(|numbers| numbers.get(&item.id)) {
-            item.number = number;
+        if item.pending {
+            item.number = match &numbers {
+                super::online::Saved::Local => item.number,
+                saved => saved.number(item.id, None).unwrap_or(None),
+            };
         }
+        item.provisional = item.number.is_none().then(|| provisional(item.id));
     }
     Ok(result)
-}
-
-fn replace_number(
-    numbers: &Option<super::online::Numbers>,
-    id: Uuid,
-    number: &mut u64,
-) -> Result<(), AddError> {
-    if let Some(numbers) = numbers {
-        *number = *numbers.get(&id).ok_or_else(|| {
-            AddError::Store(
-                "authority confirmed the write without a task number; check the board".into(),
-            )
-        })?;
-    }
-    Ok(())
 }
 
 fn resolve_plan_items(

@@ -395,6 +395,22 @@ pub fn list_help(_terminal_width: Option<usize>) -> CliOutput {
 }
 
 pub fn added(result: FlagAddResult, json: bool) -> CliOutput {
+    // A create queued offline has no number yet: name it by its provisional label.
+    let queued = match &result {
+        FlagAddResult::Created {
+            id, number: None, ..
+        } => Some(crate::cli::add::provisional(*id)),
+        _ => None,
+    };
+    let stderr = queued.as_ref().map_or_else(String::new, |label| {
+        format!("queued offline as {label}: it gets its number when the sync server confirms it\n")
+    });
+    let label = |id: uuid::Uuid, number: Option<u64>| {
+        number.map_or_else(
+            || crate::cli::add::provisional(id),
+            |number| format!("T{number}"),
+        )
+    };
     let stdout = match result {
         FlagAddResult::Created {
             id,
@@ -408,6 +424,7 @@ pub fn added(result: FlagAddResult, json: bool) -> CliOutput {
                 "outcome": "created",
                 "id": id,
                 "number": number,
+                "provisional": number.is_none().then(|| crate::cli::add::provisional(id)),
                 "title": title,
                 "project": project,
                 "assignee": assignee.as_ref().map(|assignee| &assignee.name),
@@ -427,6 +444,7 @@ pub fn added(result: FlagAddResult, json: bool) -> CliOutput {
                 "outcome": "existing",
                 "id": id,
                 "number": number,
+                "provisional": number.is_none().then(|| crate::cli::add::provisional(id)),
                 "title": title,
                 "project": project,
                 "assignee": assignee.as_ref().map(|assignee| &assignee.name),
@@ -435,6 +453,7 @@ pub fn added(result: FlagAddResult, json: bool) -> CliOutput {
             project_title,
         ),
         FlagAddResult::Created {
+            id,
             number,
             title,
             assignee,
@@ -442,21 +461,30 @@ pub fn added(result: FlagAddResult, json: bool) -> CliOutput {
         } => format!(
             "added {}\n{}",
             terminal_text(&title),
-            person_line(number, assignee.as_ref())
+            person_line(&label(id, number), assignee.as_ref())
         ),
         FlagAddResult::Existing { .. } => "task already exists\n".into(),
     };
     CliOutput {
         stdout,
-        stderr: String::new(),
+        stderr,
         code: 0,
     }
 }
 
 /// One add outcome as a JSON line, with `project_title` only when the project has one.
 fn added_json(mut value: serde_json::Value, project_title: Option<String>) -> String {
-    if let (Some(title), Some(object)) = (project_title, value.as_object_mut()) {
-        object.insert("project_title".into(), serde_json::json!(title));
+    if let Some(object) = value.as_object_mut() {
+        if let Some(title) = project_title {
+            object.insert("project_title".into(), serde_json::json!(title));
+        }
+        // Only a create queued offline carries `provisional`.
+        if object
+            .get("provisional")
+            .is_some_and(serde_json::Value::is_null)
+        {
+            object.remove("provisional");
+        }
     }
     format!("{value}\n")
 }
@@ -521,7 +549,9 @@ fn list_json(result: &ListResult) -> String {
         #[derive(serde::Serialize)]
         struct DirectRow<'a> {
             id: uuid::Uuid,
-            number: u64,
+            number: Option<u64>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            provisional: &'a Option<String>,
             project: &'a Option<String>,
             #[serde(skip_serializing_if = "Option::is_none")]
             project_title: &'a Option<String>,
@@ -556,6 +586,7 @@ fn list_json(result: &ListResult) -> String {
         let direct_row = DirectRow {
             id: row.id,
             number: row.number,
+            provisional: &row.provisional,
             project: &row.project,
             project_title: &row.project_title,
             status: row.status,
@@ -1008,7 +1039,11 @@ fn append_row(
         content.push_str(" · ");
         content.push_str(mark);
     }
-    let first_prefix = format!("{indent}- {} ", row.number);
+    let label = row.number.map_or_else(
+        || row.provisional.clone().unwrap_or_default(),
+        |number| number.to_string(),
+    );
+    let first_prefix = format!("{indent}- {label} ");
     let continuation_prefix = " ".repeat(first_prefix.len());
     append_wrapped(
         output,
@@ -2336,11 +2371,11 @@ pub fn edit_help() -> CliOutput {
 
 /// The line that makes a typed person visible, so a mistyped profile is caught:
 /// `assigned T12 to @dana (not an agent profile)`. Empty for an agent, you, or no assignee.
-fn person_line(number: u64, assignee: Option<&crate::domain::Assignee>) -> String {
+fn person_line(label: &str, assignee: Option<&crate::domain::Assignee>) -> String {
     match assignee {
         Some(assignee) if assignee.is_person() && assignee.name != crate::domain::OWNER => {
             format!(
-                "assigned T{number} to @{} (not an agent profile)\n",
+                "assigned {label} to @{} (not an agent profile)\n",
                 terminal_text(&assignee.name)
             )
         }
@@ -2354,7 +2389,7 @@ pub fn edited(result: EditResult) -> CliOutput {
             "edited T{} {}\n{}",
             result.number,
             terminal_text(&result.title),
-            person_line(result.number, result.assignee.as_ref())
+            person_line(&format!("T{}", result.number), result.assignee.as_ref())
         ),
         stderr: String::new(),
         code: 0,

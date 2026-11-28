@@ -55,7 +55,7 @@ New tasks start `open`. Nothing sets `done` automatically.
 
 ## Addresses
 
-`T12`, `t12`, `12`, and the task's UUID all name the same task, in any project.
+`T12`, `t12`, `12`, and the task's UUID all name the same task, in any project. In an [online workspace](/docs/storage/#online-workspace), `T~1a2b` names a task by the start of its UUID: the label a task added offline shows until it has a number.
 
 Rows the board paints as `N1`, `N2`… are notices: starter tasks and release notes. No command addresses them and `tsk list` leaves them out.
 
@@ -199,7 +199,8 @@ tsk list --all --thread release --json
 | Field | Value |
 | --- | --- |
 | `id` | Task UUID |
-| `number` | Task number: `12` for T12 |
+| `number` | Task number: `12` for T12. `null` for a task added offline that the server has not numbered yet |
+| `provisional` | That task's `T~` label, such as `T~1a2b3c4d`. Absent once it has a number |
 | `title`, `status` | Title and status |
 | `project` | Project path, or `null` on the desk |
 | `project_title` | The project's [title](/docs/board/#project-titles). Absent when it has none |
@@ -844,6 +845,8 @@ A refusal prints `tsk <command>: <code>: <message>` on stderr, such as `tsk stat
 | `clean` | `unknown-task`, `not-dispatched`, `already-cleaned`, `dirty-worktree`, `worktree-mismatch`, `other-host`, `host-failed`; on Windows `files-in-use`, `path-too-long`, `removal-timed-out`, `partly-removed`; with `--merge` also `gh-unavailable`, `no-pr`, `pr-not-open`, `pr-base-mismatch`, `merge-failed`, `merge-config` |
 | `archive`, `unarchive` | `unknown-task`, `soft-deleted-task` |
 | `project title` | `unknown-project`, `title-taken`, `invalid-title` |
+
+In an online workspace, any command given a `T~` address can also refuse `unknown-task` (no task's UUID starts with it) or `ambiguous-task` (two do).
 
 `project archive`, `project unarchive`, `trash`, `backup`, and `restore` refuse with a message only: `tsk <command>: <message>`, exit 1. A store that cannot be read or written exits 3 from `project`, `trash`, and `restore`. `dispatch` and `clean` print `store-error` as the code of an exit 3.
 

@@ -12,6 +12,32 @@ use crate::{
 
 pub(super) type Numbers = BTreeMap<Uuid, u64>;
 
+/// Where a write landed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Saved {
+    /// The local store: numbers are the store's own.
+    Local,
+    /// The authority confirmed it and numbered what it created.
+    Confirmed(Numbers),
+    /// The authority is unreachable: the op is queued in the outbox, and what it created
+    /// has no number yet.
+    Queued(Uuid),
+}
+
+impl Saved {
+    /// The number a task created by this write shows: the store's, the authority's, or
+    /// none while it is queued. `local` is the number the working copy gave it.
+    pub(super) fn number(&self, id: Uuid, local: Option<u64>) -> Result<Option<u64>, String> {
+        match self {
+            Self::Local => Ok(local),
+            Self::Confirmed(numbers) => numbers.get(&id).copied().map(Some).ok_or_else(|| {
+                "authority confirmed the write without a task number; check the board".into()
+            }),
+            Self::Queued(_) => Ok(None),
+        }
+    }
+}
+
 pub(super) fn configured(dir: &Path) -> Result<bool, String> {
     config(dir).map(|config| config.is_some())
 }
@@ -112,21 +138,105 @@ fn flush(client: &Client, outbox: &mut Outbox) -> Result<Option<Numbers>, String
     Ok(Some(assigned))
 }
 
+/// A refused provisional address: the stable code and its message.
+pub(super) struct Unresolved {
+    pub(super) code: &'static str,
+    pub(super) message: String,
+}
+
+/// Rewrite each `T~<hex>` task address in `args` to the id of the one task whose id starts
+/// with those digits, in an online workspace: a create queued offline is named this way
+/// until it has a number, and the label keeps working after. Only address positions are
+/// read: the verb's task operand and the values of `--after` and `--on`. Local workspaces,
+/// and arguments with no `T~` address, are left alone.
+pub(super) fn resolve_provisional(args: &mut [String], dir: &Path) -> Result<(), Unresolved> {
+    let positions: Vec<usize> = (2..args.len())
+        .filter(|&index| {
+            let address = index == 2 || matches!(args[index - 1].as_str(), "--after" | "--on");
+            address && provisional_digits(&args[index]).is_some()
+        })
+        .collect();
+    if positions.is_empty() || !matches!(configured(dir), Ok(true)) {
+        return Ok(());
+    }
+    let (state, _) = load(&TaskStore::new(dir), false).map_err(|message| Unresolved {
+        code: "store-error",
+        message,
+    })?;
+    for index in positions {
+        args[index] = resolve_in(&state, &args[index])?.to_string();
+    }
+    Ok(())
+}
+
+/// The one task in `state` a `T~<hex>` address names.
+fn resolve_in(state: &DomainState, address: &str) -> Result<Uuid, Unresolved> {
+    let digits = provisional_digits(address).expect("callers pass a T~ address");
+    let matches: Vec<_> = state
+        .tasks()
+        .iter()
+        .filter(|task| !task.is_notice() && task.id.simple().to_string().starts_with(&digits))
+        .collect();
+    match matches.as_slice() {
+        [task] => Ok(task.id),
+        [] => Err(Unresolved {
+            code: "unknown-task",
+            message: format!("{address} is not on the board"),
+        }),
+        several => {
+            let labels: Vec<String> = several
+                .iter()
+                .map(|task| {
+                    task.number.map_or_else(
+                        || task.provisional_label().unwrap_or_default(),
+                        |number| format!("T{number}"),
+                    )
+                })
+                .collect();
+            Err(Unresolved {
+                code: "ambiguous-task",
+                message: format!(
+                    "{address} matches {}: give more of its id",
+                    labels.join(", ")
+                ),
+            })
+        }
+    }
+}
+
+/// The lowercase hex digits of a `T~<hex>` address, at least four of them.
+fn provisional_digits(word: &str) -> Option<String> {
+    let digits = word
+        .strip_prefix("T~")
+        .or_else(|| word.strip_prefix("t~"))?;
+    (digits.len() >= 4 && digits.len() <= 32 && digits.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .then(|| digits.to_ascii_lowercase())
+}
+
 pub(super) fn transition<T>(
     store: &TaskStore,
     work: impl FnOnce(&mut DomainState) -> Result<(T, bool), String>,
 ) -> Result<T, String> {
-    transition_numbered(store, work).map(|(result, _)| result)
+    match transition_numbered(store, work)? {
+        (_, Saved::Queued(id)) => Err(queued(id)),
+        (result, _) => Ok(result),
+    }
 }
 
+fn queued(id: Uuid) -> String {
+    format!("operation {id} is queued offline; run tsk list to retry it")
+}
+
+/// [`transition`] for creates, which report where they landed so a queued one shows its
+/// provisional `T~` label instead of a number.
 pub(super) fn transition_numbered<T>(
     store: &TaskStore,
     work: impl FnOnce(&mut DomainState) -> Result<(T, bool), String>,
-) -> Result<(T, Option<Numbers>), String> {
+) -> Result<(T, Saved), String> {
     let Some(config) = config(store.path())? else {
         return store
             .locked_transition_if_changed(work)
-            .map(|result| (result, None));
+            .map(|result| (result, Saved::Local));
     };
     let client = Client::new(&config);
     let mut outbox = open_outbox(store.path(), &config)?;
@@ -134,7 +244,7 @@ pub(super) fn transition_numbered<T>(
     let (result, ops) = acting_as(&config.actor, || record_ops(|| work(&mut state)));
     let (result, changed) = result?;
     if !changed {
-        return Ok((result, Some(Numbers::new())));
+        return Ok((result, Saved::Confirmed(Numbers::new())));
     }
     let mut op = match ops.len() {
         0 => return Err("an online change did not produce an operation".into()),
@@ -151,9 +261,10 @@ pub(super) fn transition_numbered<T>(
     config.wire_op(&mut op)?;
     let id = op.id;
     outbox.enqueue(op).map_err(outbox_error)?;
-    let numbers = flush(&client, &mut outbox)?
-        .ok_or_else(|| format!("operation {id} is queued offline; run tsk list to retry it"))?;
-    Ok((result, Some(numbers)))
+    Ok(match flush(&client, &mut outbox)? {
+        Some(numbers) => (result, Saved::Confirmed(numbers)),
+        None => (result, Saved::Queued(id)),
+    })
 }
 
 #[cfg(all(test, feature = "sync-server", unix))]
@@ -267,5 +378,168 @@ token = "{token}"
             .stderr
             .contains("not available in an online workspace"));
         serve.join().unwrap();
+    }
+
+    /// A create made offline shows `T~<id prefix>`, answers to it across restarts, and
+    /// takes the authority's number on the next online command, keeping its id.
+    #[test]
+    fn an_offline_create_is_provisional_until_the_authority_numbers_it() {
+        let mut db = rusqlite::Connection::open_in_memory().unwrap();
+        db::migrate(&mut db).unwrap();
+        let token = tokens::add(&db, "alice", tokens::Scope::Write).unwrap();
+        let mut server =
+            SyncServer::bind("127.0.0.1:0".parse().unwrap(), Authority::load(db).unwrap()).unwrap();
+        let upstream = server.local_addr();
+        std::thread::spawn(move || server.serve());
+        // A forwarder the test switches: off, it drops every connection, so the client sees
+        // the authority as unreachable without its endpoint changing.
+        let online = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let proxy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = proxy.local_addr().unwrap();
+        let switch = online.clone();
+        std::thread::spawn(move || {
+            for client in proxy.incoming() {
+                let client = client.unwrap();
+                if !switch.load(std::sync::atomic::Ordering::SeqCst) {
+                    drop(client);
+                    continue;
+                }
+                let server = std::net::TcpStream::connect(upstream).unwrap();
+                let (mut client_read, mut server_write) =
+                    (client.try_clone().unwrap(), server.try_clone().unwrap());
+                std::thread::spawn(move || {
+                    let _ = std::io::copy(&mut client_read, &mut server_write);
+                    let _ = server_write.shutdown(std::net::Shutdown::Write);
+                });
+                let (mut server_read, mut client_write) = (server, client);
+                std::thread::spawn(move || {
+                    let _ = std::io::copy(&mut server_read, &mut client_write);
+                    let _ = client_write.shutdown(std::net::Shutdown::Write);
+                });
+            }
+        });
+        let go = |up: bool| online.store(up, std::sync::atomic::Ordering::SeqCst);
+
+        let dir = std::env::temp_dir().join(format!("tsk-provisional-{}", Uuid::new_v4()));
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(dir.clone());
+        fs::create_dir_all(&dir).unwrap();
+        let mut file =
+            crate::fsperm::create_private_file(&dir.join(crate::sync_client::CONFIG_FILE)).unwrap();
+        writeln!(
+            file,
+            "[sync]\nendpoint = \"http://{address}\"\n\
+             workspace = \"53884d0a-0e6d-46af-ba3d-b9c38207adf8\"\n\
+             actor = \"alice\"\ntoken = \"{token}\"\n"
+        )
+        .unwrap();
+        drop(file);
+        let run = |args: &[&str]| {
+            let mut argv = vec!["tsk".to_owned()];
+            argv.extend(args.iter().map(ToString::to_string));
+            argv.push(format!("--state-dir={}", dir.display()));
+            crate::cli::run_with(argv, std::io::empty(), false)
+        };
+        let rows = |args: &[&str]| {
+            let output = run(args);
+            assert_eq!(output.code, 0, "{args:?}: {output:?}");
+            serde_json::from_str::<serde_json::Value>(&output.stdout).unwrap()
+        };
+
+        assert_eq!(rows(&["list", "--all", "--json"]), serde_json::json!([]));
+        go(false);
+        let added = run(&["add", "--title", "made offline", "--desk", "--json"]);
+        assert_eq!(added.code, 0, "{added:?}");
+        let added: serde_json::Value = serde_json::from_str(&added.stdout).unwrap();
+        let id = added["id"].as_str().unwrap().to_string();
+        let label = format!("T~{}", &id.replace('-', "")[..8]);
+        assert_eq!(added["number"], serde_json::Value::Null);
+        assert_eq!(added["provisional"], label.as_str());
+        let text = run(&["add", "--title", "made offline", "--desk"]);
+        assert_eq!(text.code, 0, "{text:?}");
+        assert_eq!(text.stdout, "task already exists\n");
+
+        // Another process, still offline: the queued create is listed and addressable.
+        let listed = rows(&["list", "--all", "--json"]);
+        assert_eq!(listed[0]["number"], serde_json::Value::Null);
+        assert_eq!(listed[0]["provisional"], label.as_str());
+        let text = run(&["list", "--all"]);
+        assert!(
+            text.stdout.contains(&format!("- {label} made offline")),
+            "{text:?}"
+        );
+        let short = &label[..6];
+        assert_eq!(rows(&["list", short, "--json"])[0]["id"], id.as_str());
+        let missing = run(&["list", "T~0000", "--json"]);
+        assert_eq!(missing.code, 1, "{missing:?}");
+        assert!(missing.stderr.contains("unknown-task"), "{missing:?}");
+
+        // Online again: the next command confirms it, and the same task shows T1.
+        go(true);
+        let confirmed = rows(&["list", short, "--json"]);
+        assert_eq!(confirmed[0]["id"], id.as_str());
+        assert_eq!(confirmed[0]["number"], 1);
+        assert!(confirmed[0].get("provisional").is_none());
+        assert_eq!(rows(&["list", "T1", "--json"])[0]["id"], id.as_str());
+    }
+}
+
+#[cfg(test)]
+mod provisional_tests {
+    use super::*;
+    use crate::domain::{ProvenanceOrigin, TaskScope};
+
+    fn create(state: &mut DomainState, id: &str) {
+        let intent = Intent::Create {
+            task: Uuid::parse_str(id).unwrap(),
+            title: id.into(),
+            notes: None,
+            scope: TaskScope::Global,
+            provenance: ProvenanceOrigin::Manual,
+            thread: None,
+            assignee: None,
+            base: None,
+            due: None,
+            after: Vec::new(),
+            steps: Vec::new(),
+        };
+        state.apply_local("you", intent).unwrap();
+    }
+
+    /// A `T~` address names the one task whose id starts with its digits, numbered or not;
+    /// a prefix two tasks share, or no task has, refuses with a stable code.
+    #[test]
+    fn a_provisional_address_names_one_task_or_refuses() {
+        let mut state = DomainState::new();
+        create(&mut state, "abcd1111-0000-4000-8000-000000000000");
+        create(&mut state, "abcd2222-0000-4000-8000-000000000000");
+        create(&mut state, "ffff0000-0000-4000-8000-000000000000");
+        let id = |state: &DomainState, address: &str| {
+            resolve_in(state, address).map_err(|refusal| refusal.code)
+        };
+        assert_eq!(
+            id(&state, "T~abcd1"),
+            Ok(Uuid::parse_str("abcd1111-0000-4000-8000-000000000000").unwrap())
+        );
+        assert_eq!(id(&state, "t~ABCD2222"), Ok(state.tasks()[1].id));
+        let ambiguous = resolve_in(&state, "T~abcd").unwrap_err();
+        assert_eq!(ambiguous.code, "ambiguous-task");
+        assert!(
+            ambiguous.message.contains("T~abcd1111") && ambiguous.message.contains("T~abcd2222"),
+            "{}",
+            ambiguous.message
+        );
+        assert_eq!(id(&state, "T~0000"), Err("unknown-task"));
+        // Once numbered, the same label still names it.
+        state.assign_numbers_for_persistence();
+        assert_eq!(id(&state, "T~ffff"), Ok(state.tasks()[2].id));
+        assert_eq!(provisional_digits("T~abc"), None, "four digits at least");
+        assert_eq!(provisional_digits("T~xyz1"), None);
+        assert_eq!(provisional_digits("T12"), None);
     }
 }

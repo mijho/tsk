@@ -65,7 +65,10 @@ token = "replace-with-your-token"
 - Use the actor your token was issued for. Online, `you` and `me` refer to the maintainer, not the local `[board] me` name.
 - Online mode is CLI-only. Status changes do not launch agents or automatically start tasks released by completion. Dispatch, reply delivery, backup, and restore from local trash are unavailable.
 - If a write loses its connection after it is queued, run `tsk list` to retry it and check the result. Do not repeat the original command.
-- After the first successful connection, the CLI can use its cached snapshot offline. Edits to existing tasks appear locally, but new tasks appear in lists only after the server assigns their numbers.
+- After the first successful connection, the CLI can use its cached snapshot offline. Edits to existing tasks appear locally.
+- A task added offline has no number yet. It shows as `T~` and the first eight hex digits of its UUID, such as `T~1a2b3c4d`, until the server confirms it and gives it a number. The task keeps its UUID.
+- Use that `T~` label, or four or more of its digits, wherever a command takes a task. A label two tasks share refuses with `ambiguous-task`: give more digits.
+- While offline, `tsk list` shows a task added offline, but other changes to it wait until the server numbers it.
 
 Keep `sync.toml` private and out of version control. To use local mode, select a state directory without it.
 

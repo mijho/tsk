@@ -57,10 +57,20 @@ where
     I: IntoIterator<Item = S>,
     R: Read,
 {
-    let args = args
+    let mut args = args
         .into_iter()
         .map(|argument| argument.as_ref().to_owned())
         .collect::<Vec<_>>();
+    let state_dir = command_state_dir(&args);
+    if let Err(refused) = online::resolve_provisional(&mut args, &state_dir) {
+        let verb = args.get(1).map_or("tsk", String::as_str);
+        let code = if refused.code == "store-error" { 3 } else { 1 };
+        return online_refusal(
+            verb,
+            &format!("{}: {}", refused.code, refused.message),
+            code,
+        );
+    }
     // Local commands resolve the personal `[board] me` alias. An online workspace
     // has a single maintainer identity, independent of a client's local display name.
     let dir = command_state_dir(&args);

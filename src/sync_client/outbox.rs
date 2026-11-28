@@ -121,9 +121,8 @@ impl Outbox {
                 .apply(op)
                 .map_err(|error| format!("cannot replay queued operation {}: {error}", op.id))?;
         }
-        // CLI commands require authority numbers for presentation. Provisional
-        // identifiers are a separate surface; keep pending creates in the journal.
-        snapshot.state.hide_unnumbered_for_online_cli();
+        // Pending creates stay unnumbered: the CLI names them `T~<id prefix>` until the
+        // authority's number arrives with the confirmed snapshot.
         config.project_snapshot(snapshot)
     }
 

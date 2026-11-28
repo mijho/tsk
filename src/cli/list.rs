@@ -67,7 +67,10 @@ pub enum ListError {
 #[derive(Debug, Serialize)]
 pub(crate) struct ListRow {
     pub(crate) id: Uuid,
-    pub(crate) number: u64,
+    /// `null` for a create queued offline, which `provisional` then names `T~<id prefix>`.
+    pub(crate) number: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) provisional: Option<String>,
     pub(crate) title: String,
     pub(crate) status: HumanStatus,
     pub(crate) project: Option<String>,
@@ -642,9 +645,8 @@ fn row_for(task: &crate::domain::Task, domain: &DomainState) -> ListRow {
     let waiting = domain.waiting_on(task);
     ListRow {
         id: task.id,
-        number: task
-            .number
-            .expect("loaded tasks receive a number before CLI presentation"),
+        number: task.number,
+        provisional: task.provisional_label(),
         title: task.title.clone(),
         status: task.status,
         project: match &task.scope {

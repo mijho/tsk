@@ -651,6 +651,9 @@ fn base_detail(base: &Option<String>) -> Option<EventDetail> {
 /// Document version written by this binary.
 pub const STORE_FORMAT_VERSION: u32 = 19;
 
+/// Hex digits of the id a provisional `T~` label shows.
+pub const PROVISIONAL_DIGITS: usize = 8;
+
 fn default_next_notice_number() -> u64 {
     1
 }
@@ -719,6 +722,13 @@ impl Task {
 
     /// The painted public id: `N{n}` for a numbered notice, `T{n}` for a numbered
     /// task, none until the persistence boundary assigns one.
+    /// `T~` and the first [`PROVISIONAL_DIGITS`] hex digits of the id: how an online CLI
+    /// names a task created offline before the authority numbers it. `None` once numbered.
+    pub fn provisional_label(&self) -> Option<String> {
+        (self.number.is_none() && !self.is_notice())
+            .then(|| format!("T~{}", &self.id.simple().to_string()[..PROVISIONAL_DIGITS]))
+    }
+
     pub fn board_identifier(&self) -> Option<String> {
         match (&self.notice, self.number) {
             (Some(notice), _) => notice.number.map(|number| format!("N{number}")),
@@ -867,11 +877,6 @@ impl DomainState {
     /// Per-project records keyed by scope path. Empty when no project is archived.
     pub fn projects(&self) -> &BTreeMap<String, ProjectRecord> {
         &self.projects
-    }
-
-    pub(crate) fn hide_unnumbered_for_online_cli(&mut self) {
-        self.tasks
-            .retain(|task| task.number.is_some() || task.is_notice());
     }
 
     /// Remap a wire snapshot's project keys for this host's CLI. Remote undo is not
