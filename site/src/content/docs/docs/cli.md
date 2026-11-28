@@ -846,7 +846,7 @@ A refusal prints `tsk <command>: <code>: <message>` on stderr, such as `tsk stat
 | `archive`, `unarchive` | `unknown-task`, `soft-deleted-task` |
 | `project title` | `unknown-project`, `title-taken`, `invalid-title` |
 
-In an online workspace, any command given a `T~` address can also refuse `unknown-task` (no task's UUID starts with it) or `ambiguous-task` (two do).
+In an online workspace, any command given a `T~` address can also refuse `unknown-task` (no task's UUID starts with it) or `ambiguous-task` (two do). A `T~` label given to `--after` or `--on` refuses `provisional-task`: those need a task number.
 
 `project archive`, `project unarchive`, `trash`, `backup`, and `restore` refuse with a message only: `tsk <command>: <message>`, exit 1. A store that cannot be read or written exits 3 from `project`, `trash`, and `restore`. `dispatch` and `clean` print `store-error` as the code of an exit 3.
 

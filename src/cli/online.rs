@@ -146,19 +146,16 @@ pub(super) struct Unresolved {
 
 /// Rewrite each `T~<hex>` task address in `args` to the id of the one task whose id starts
 /// with those digits, in an online workspace: a create queued offline is named this way
-/// until it has a number, and the label keeps working after. Only address positions are
-/// read: the verb's task operand and the values of `--after` and `--on`. Local workspaces,
-/// and arguments with no `T~` address, are left alone.
+/// until it has a number, and the label keeps working after. Local workspaces, and
+/// arguments with no `T~` address, are left alone.
 pub(super) fn resolve_provisional(args: &mut [String], dir: &Path) -> Result<(), Unresolved> {
-    let positions: Vec<usize> = (2..args.len())
-        .filter(|&index| {
-            let address = index == 2 || matches!(args[index - 1].as_str(), "--after" | "--on");
-            address && provisional_digits(&args[index]).is_some()
-        })
-        .collect();
-    if positions.is_empty() || !matches!(configured(dir), Ok(true)) {
+    let positions = address_positions(args);
+    if matches!(positions, Ok(ref positions) if positions.is_empty())
+        || !matches!(configured(dir), Ok(true))
+    {
         return Ok(());
     }
+    let positions = positions?;
     let (state, _) = load(&TaskStore::new(dir), false).map_err(|message| Unresolved {
         code: "store-error",
         message,
@@ -167,6 +164,47 @@ pub(super) fn resolve_provisional(args: &mut [String], dir: &Path) -> Result<(),
         args[index] = resolve_in(&state, &args[index])?.to_string();
     }
     Ok(())
+}
+
+/// Where `args` hold a `T~` task address: the verb's task operand, or for `list` any operand
+/// that is not a flag's value. Words after `--` are text and never read. A `T~` value of
+/// `--after` or `--on` refuses: a prerequisite or blocker needs the task's number.
+fn address_positions(args: &[String]) -> Result<Vec<usize>, Unresolved> {
+    let end = args
+        .iter()
+        .position(|word| word == "--")
+        .unwrap_or(args.len());
+    let list = args.get(1).is_some_and(|verb| verb == "list");
+    let mut positions = Vec::new();
+    for index in 2..end {
+        let word = &args[index];
+        let linked = match word.split_once('=') {
+            Some((flag @ ("--after" | "--on"), value)) => Some((flag, value)),
+            _ if matches!(word.as_str(), "--after" | "--on") => args
+                .get(index + 1)
+                .map(|value| (word.as_str(), value.as_str())),
+            _ => None,
+        };
+        if let Some((flag, value)) = linked.filter(|(_, value)| provisional_digits(value).is_some())
+        {
+            return Err(Unresolved {
+                code: "provisional-task",
+                message: format!(
+                    "{value} has no number yet: use it with {flag} once the sync server numbers it"
+                ),
+            });
+        }
+        // `list`'s flags that take a value; its other flags stand alone.
+        let value_of = matches!(
+            args[index - 1].as_str(),
+            "-p" | "--project" | "--thread" | "--assignee" | "--group" | "--sort" | "--state-dir"
+        );
+        let operand = index == 2 || (list && !value_of);
+        if operand && provisional_digits(word).is_some() {
+            positions.push(index);
+        }
+    }
+    Ok(positions)
 }
 
 /// The one task in `state` a `T~<hex>` address names.
@@ -452,6 +490,8 @@ token = "{token}"
         };
 
         assert_eq!(rows(&["list", "--all", "--json"]), serde_json::json!([]));
+        let first = run(&["add", "--title", "made online", "--desk"]);
+        assert_eq!(first.code, 0, "{first:?}");
         go(false);
         let added = run(&["add", "--title", "made offline", "--desk", "--json"]);
         assert_eq!(added.code, 0, "{added:?}");
@@ -466,8 +506,14 @@ token = "{token}"
 
         // Another process, still offline: the queued create is listed and addressable.
         let listed = rows(&["list", "--all", "--json"]);
-        assert_eq!(listed[0]["number"], serde_json::Value::Null);
-        assert_eq!(listed[0]["provisional"], label.as_str());
+        let pending = listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == id.as_str())
+            .expect("the queued create is listed");
+        assert_eq!(pending["number"], serde_json::Value::Null);
+        assert_eq!(pending["provisional"], label.as_str());
         let text = run(&["list", "--all"]);
         assert!(
             text.stdout.contains(&format!("- {label} made offline")),
@@ -475,6 +521,16 @@ token = "{token}"
         );
         let short = &label[..6];
         assert_eq!(rows(&["list", short, "--json"])[0]["id"], id.as_str());
+        assert_eq!(rows(&["list", "--json", short])[0]["id"], id.as_str());
+        // A prerequisite or blocker needs a number: a T~ there refuses, never stored as text.
+        for args in [
+            ["edit", "T1", "--after", short],
+            ["edit", "T1", "--on", short],
+        ] {
+            let refused = run(&args);
+            assert_eq!(refused.code, 1, "{refused:?}");
+            assert!(refused.stderr.contains("provisional-task"), "{refused:?}");
+        }
         let missing = run(&["list", "T~0000", "--json"]);
         assert_eq!(missing.code, 1, "{missing:?}");
         assert!(missing.stderr.contains("unknown-task"), "{missing:?}");
@@ -483,9 +539,9 @@ token = "{token}"
         go(true);
         let confirmed = rows(&["list", short, "--json"]);
         assert_eq!(confirmed[0]["id"], id.as_str());
-        assert_eq!(confirmed[0]["number"], 1);
+        assert_eq!(confirmed[0]["number"], 2);
         assert!(confirmed[0].get("provisional").is_none());
-        assert_eq!(rows(&["list", "T1", "--json"])[0]["id"], id.as_str());
+        assert_eq!(rows(&["list", "T2", "--json"])[0]["id"], id.as_str());
     }
 }
 
@@ -541,5 +597,33 @@ mod provisional_tests {
         assert_eq!(provisional_digits("T~abc"), None, "four digits at least");
         assert_eq!(provisional_digits("T~xyz1"), None);
         assert_eq!(provisional_digits("T12"), None);
+    }
+
+    /// Only a task operand is read as a `T~` address; text after `--`, and flag values, never
+    /// are; `--after` and `--on` refuse one, since they need a number.
+    #[test]
+    fn only_task_operands_are_provisional_addresses() {
+        let argv = |words: &str| -> Vec<String> {
+            std::iter::once("tsk")
+                .chain(words.split(' '))
+                .map(str::to_string)
+                .collect()
+        };
+        let at = |words: &str| address_positions(&argv(words)).map_err(|refusal| refusal.code);
+        assert_eq!(at("edit T~abcd --title x"), Ok(vec![2]));
+        assert_eq!(at("list --all T~abcd --json"), Ok(vec![3]));
+        assert_eq!(at("list --thread T~abcd"), Ok(vec![]));
+        assert_eq!(at("reply T~abcd -- T~beef"), Ok(vec![2]));
+        assert_eq!(at("steps T1 add T~abcd"), Ok(vec![]));
+        assert_eq!(at("edit T1 --title T~abcd"), Ok(vec![]));
+        for words in [
+            "edit T1 --on T~abcd",
+            "edit T1 --after T~abcd",
+            "edit T1 --after=T~abcd",
+            "status T1 blocked --why y --on=T~abcd",
+        ] {
+            assert_eq!(at(words), Err("provisional-task"), "{words}");
+        }
+        assert_eq!(at("reply T1 -- --on T~abcd"), Ok(vec![]));
     }
 }

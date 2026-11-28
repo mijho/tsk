@@ -67,8 +67,9 @@ token = "replace-with-your-token"
 - If a write loses its connection after it is queued, run `tsk list` to retry it and check the result. Do not repeat the original command.
 - After the first successful connection, the CLI can use its cached snapshot offline. Edits to existing tasks appear locally.
 - A task added offline has no number yet. It shows as `T~` and the first eight hex digits of its UUID, such as `T~1a2b3c4d`, until the server confirms it and gives it a number. The task keeps its UUID.
-- Use that `T~` label, or four or more of its digits, wherever a command takes a task. A label two tasks share refuses with `ambiguous-task`: give more digits.
-- While offline, `tsk list` shows a task added offline, but other changes to it wait until the server numbers it.
+- Use that `T~` label, or four or more of its digits, as the task a command acts on. A label two tasks share refuses with `ambiguous-task`: give more digits.
+- While the task has no number, `tsk list` and `tsk steps` work on it. `edit`, `status`, `reply`, and `archive` refuse it with `unknown-task` until the server numbers it.
+- `--after` and `--on` need a task number. A `T~` label there refuses with `provisional-task`.
 
 Keep `sync.toml` private and out of version control. To use local mode, select a state directory without it.
 
