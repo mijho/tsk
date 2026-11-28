@@ -353,7 +353,7 @@ mod tests {
     fn post_ops_answers_per_op_and_health_reports_the_seq() {
         let mut db = rusqlite::Connection::open_in_memory().unwrap();
         super::super::db::migrate(&mut db).unwrap();
-        let token = super::super::tokens::add(&db, "you", Scope::Write).unwrap();
+        let token = super::super::tokens::add_owner(&db).unwrap();
         let authority = Authority::load(db).unwrap();
         let mut server = SyncServer::bind("127.0.0.1:0".parse().unwrap(), authority).unwrap();
         let addr = server.local_addr();
@@ -418,7 +418,7 @@ mod tests {
     fn snapshot_and_ops_after_page_through_the_log_and_refuse_bad_queries() {
         let mut db = rusqlite::Connection::open_in_memory().unwrap();
         super::super::db::migrate(&mut db).unwrap();
-        let token = super::super::tokens::add(&db, "you", Scope::Write).unwrap();
+        let token = super::super::tokens::add_owner(&db).unwrap();
         let mut authority = Authority::load(db).unwrap();
         let create = |title: &str| {
             Op::local(
@@ -522,7 +522,7 @@ mod tests {
     fn requests_name_a_protocol_the_server_speaks_and_one_bearer_token() {
         let mut db = rusqlite::Connection::open_in_memory().unwrap();
         super::super::db::migrate(&mut db).unwrap();
-        let token = super::super::tokens::add(&db, "you", Scope::Write).unwrap();
+        let token = super::super::tokens::add_owner(&db).unwrap();
         let authority = Authority::load(db).unwrap();
         let mut server = SyncServer::bind("127.0.0.1:0".parse().unwrap(), authority).unwrap();
         let addr = server.local_addr();
@@ -575,7 +575,7 @@ mod tests {
     fn paging_ends_on_a_full_last_page_and_refuses_loose_queries_and_a_client_ahead() {
         let mut db = rusqlite::Connection::open_in_memory().unwrap();
         super::super::db::migrate(&mut db).unwrap();
-        let token = super::super::tokens::add(&db, "you", Scope::Write).unwrap();
+        let token = super::super::tokens::add_owner(&db).unwrap();
         let mut authority = Authority::load(db).unwrap();
         let ops: Vec<Op> = (0..2)
             .map(|index| {
