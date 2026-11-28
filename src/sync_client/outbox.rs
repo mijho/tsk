@@ -82,6 +82,10 @@ impl Outbox {
         self.document.pending.first()
     }
 
+    pub(crate) fn confirmed(&self) -> Option<&Snapshot> {
+        self.document.confirmed.as_ref()
+    }
+
     pub(crate) fn confirm(&mut self, snapshot: Snapshot) -> io::Result<()> {
         self.check_snapshot(&snapshot)?;
         self.document.confirmed = Some(snapshot);

@@ -11,7 +11,7 @@ use std::{
 
 use tiny_http::{Method, Request, Response, Server};
 use tsk_tui::{
-    domain::Op,
+    domain::{Intent, Op},
     sync::{authority::Authority, db, tokens},
 };
 use uuid::Uuid;
@@ -47,6 +47,19 @@ fn snapshot(server: &Server, authority: &Authority) {
     request(server, &Method::Get, "/snapshot")
         .respond(Response::from_string(
             serde_json::json!({ "seq": authority.seq(), "state": authority.state() }).to_string(),
+        ))
+        .unwrap();
+}
+
+fn ops_page(server: &Server, after: i64, ops: &[(i64, Op)], next: Option<i64>) {
+    let path = format!("/ops?after={after}&limit=8");
+    let ops: Vec<_> = ops
+        .iter()
+        .map(|(seq, op)| serde_json::json!({ "seq": seq, "op": op }))
+        .collect();
+    request(server, &Method::Get, &path)
+        .respond(Response::from_string(
+            serde_json::json!({ "ops": ops, "next": next }).to_string(),
         ))
         .unwrap();
 }
@@ -105,6 +118,15 @@ fn killing_a_client_after_commit_retries_the_same_envelope_once() {
     assert!(!first.0.wait().unwrap().success());
     drop(interrupted);
 
+    let mut other = Op::local("bob", initial.intent.clone());
+    let Intent::Create { task, title, .. } = &mut other.intent else {
+        panic!("expected create");
+    };
+    *task = Uuid::new_v4();
+    *title = "other writer".into();
+    authority.submit("bob", &[other]).unwrap();
+    assert_eq!(authority.seq(), 2);
+
     let mut second = cli(&["list", "--desk", "--json"]);
     let mut resent = request(&server, &Method::Post, "/ops");
     let retry = operation(&mut resent);
@@ -116,16 +138,27 @@ fn killing_a_client_after_commit_retries_the_same_envelope_once() {
             serde_json::json!({ "results": replayed }).to_string(),
         ))
         .unwrap();
-    snapshot(&server, &authority);
-    snapshot(&server, &authority);
+    let ops = authority.ops_after(0, 2).unwrap();
+    ops_page(&server, 0, &ops[..1], Some(1));
+    ops_page(&server, 1, &ops[1..], None);
+    ops_page(&server, 2, &[], None);
     assert!(second.0.wait().unwrap().success());
     let rows: serde_json::Value = serde_json::from_reader(second.0.stdout.take().unwrap()).unwrap();
-    assert_eq!(rows.as_array().unwrap().len(), 1);
-    assert_eq!(rows[0]["title"], "write once");
-    assert_eq!(rows[0]["number"], 1);
-    assert_eq!(authority.op_count().unwrap(), 1);
+    let rows = rows.as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert!(rows
+        .iter()
+        .any(|row| row["number"] == 1 && row["title"] == "write once"));
+    assert!(rows
+        .iter()
+        .any(|row| row["number"] == 2 && row["title"] == "other writer"));
+    assert_eq!(authority.op_count().unwrap(), 2);
     let journal: serde_json::Value =
         serde_json::from_slice(&fs::read(temp.0.join("sync-outbox.json")).unwrap()).unwrap();
     assert_eq!(journal["pending"], serde_json::json!([]));
-    assert_eq!(journal["confirmed"]["seq"], 1);
+    assert_eq!(journal["confirmed"]["seq"], 2);
+    assert_eq!(
+        journal["confirmed"]["state"],
+        serde_json::to_value(authority.state()).unwrap()
+    );
 }

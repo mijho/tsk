@@ -44,7 +44,7 @@ pub(super) fn load(
 
 fn refresh(config: &Config, client: &Client, outbox: &mut Outbox) -> Result<DomainState, String> {
     if flush(client, outbox)?.is_some() {
-        match client.snapshot() {
+        match client.pull(outbox.confirmed()) {
             Ok(snapshot) => outbox.confirm(snapshot).map_err(outbox_error)?,
             Err(ClientError::Transport) => {}
             Err(error) => return Err(error.to_string()),
@@ -81,7 +81,7 @@ fn flush(client: &Client, outbox: &mut Outbox) -> Result<Option<Numbers>, String
         };
         match outcome {
             OpResult::Accepted { seq, numbers, .. } => {
-                let snapshot = match client.snapshot() {
+                let snapshot = match client.pull(outbox.confirmed()) {
                     Ok(snapshot) => snapshot,
                     Err(ClientError::Transport) => return Ok(None),
                     Err(error) => return Err(format!("{error}; operation {id} is still queued")),

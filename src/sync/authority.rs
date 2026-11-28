@@ -167,14 +167,7 @@ pub fn accept(state: &mut DomainState, op: &Op) -> Result<(), String> {
             .map(|_| key.to_owned())
             .ok_or_else(|| "invalid-project: a shared project needs a canonical UUID".to_owned())
     })?;
-    state.apply(op).map_err(|error| error.to_string())?;
-    state.assign_numbers_for_persistence();
-    // Release planning and launches are the server's later work (T20, T22).
-    state.take_completed();
-    state.take_pending_launches();
-    state.clear_merge_bases();
-    state.prune_undo_for_persistence();
-    Ok(())
+    crate::sync_client::apply_confirmed(state, op)
 }
 
 /// Ops the server does not take yet, and why: their server rules come with later tasks.

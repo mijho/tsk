@@ -228,6 +228,31 @@ pub struct Snapshot {
     pub state: DomainState,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OpsPage {
+    ops: Vec<SequencedOp>,
+    next: Option<i64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SequencedOp {
+    seq: i64,
+    op: Op,
+}
+
+/// Apply a confirmed operation exactly as the authority does.
+pub(crate) fn apply_confirmed(state: &mut DomainState, op: &Op) -> Result<(), String> {
+    state.apply(op).map_err(|error| error.to_string())?;
+    state.assign_numbers_for_persistence();
+    state.take_completed();
+    state.take_pending_launches();
+    state.clear_merge_bases();
+    state.prune_undo_for_persistence();
+    Ok(())
+}
+
 #[derive(Debug, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct OpsResponse {
@@ -240,6 +265,7 @@ pub enum ClientError {
     Transport,
     InvalidResponse,
     InvalidBatch,
+    Replay(String),
 }
 
 impl std::fmt::Display for ClientError {
@@ -249,6 +275,7 @@ impl std::fmt::Display for ClientError {
             Self::Transport => f.write_str("could not exchange data with the sync authority"),
             Self::InvalidResponse => f.write_str("invalid response from the sync authority"),
             Self::InvalidBatch => f.write_str("invalid sync operation batch"),
+            Self::Replay(message) => write!(f, "could not replay confirmed operation: {message}"),
         }
     }
 }
@@ -299,6 +326,40 @@ impl Client {
             return Err(ClientError::InvalidResponse);
         }
         Ok(snapshot)
+    }
+
+    pub fn pull(&self, cached: Option<&Snapshot>) -> Result<Snapshot, ClientError> {
+        let Some(cached) = cached else {
+            return self.snapshot();
+        };
+        let mut snapshot = cached.clone();
+        loop {
+            const LIMIT: usize = 8;
+            let response = self
+                .agent
+                .get(self.url(&format!("ops?after={}&limit={LIMIT}", snapshot.seq)))
+                .header(PROTOCOL_HEADER, PROTOCOL_VERSION.to_string())
+                .header("Authorization", self.authorization.clone())
+                .call();
+            let page: OpsPage = decode(response, 64 << 20)?;
+            if page.ops.len() > LIMIT
+                || page
+                    .next
+                    .is_some_and(|next| page.ops.last().is_none_or(|row| row.seq != next))
+            {
+                return Err(ClientError::InvalidResponse);
+            }
+            for row in page.ops {
+                if row.seq <= snapshot.seq {
+                    return Err(ClientError::InvalidResponse);
+                }
+                apply_confirmed(&mut snapshot.state, &row.op).map_err(ClientError::Replay)?;
+                snapshot.seq = row.seq;
+            }
+            if page.next.is_none() {
+                return Ok(snapshot);
+            }
+        }
     }
 
     pub fn push(&self, ops: &[Op]) -> Result<Vec<OpResult>, ClientError> {
