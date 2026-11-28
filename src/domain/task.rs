@@ -869,6 +869,11 @@ impl DomainState {
         &self.projects
     }
 
+    pub(crate) fn hide_unnumbered_for_online_cli(&mut self) {
+        self.tasks
+            .retain(|task| task.number.is_some() || task.is_notice());
+    }
+
     /// Remap a wire snapshot's project keys for this host's CLI. Remote undo is not
     /// available; the authority's undo records do not belong in this working copy.
     pub(crate) fn project_for_client<E>(

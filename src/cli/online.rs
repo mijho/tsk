@@ -1,4 +1,4 @@
-//! Online CLI save boundary. A configured workspace never writes a local replica in phase 1.
+//! Shared-workspace CLI save boundary.
 
 use std::{collections::BTreeMap, path::Path};
 
@@ -28,8 +28,7 @@ pub(super) fn load(
         Some(config) => {
             let client = Client::new(&config);
             let mut outbox = open_outbox(store.path(), &config)?;
-            flush(&client, &mut outbox)?;
-            Ok((snapshot(&config, &client)?, Vec::new()))
+            Ok((refresh(&config, &client, &mut outbox)?, Vec::new()))
         }
         None => {
             let domain = store.load().map_err(|error| error.to_string())?;
@@ -43,15 +42,27 @@ pub(super) fn load(
     }
 }
 
-fn snapshot(config: &Config, client: &Client) -> Result<DomainState, String> {
-    config.project_snapshot(client.snapshot().map_err(|error| error.to_string())?)
+fn refresh(config: &Config, client: &Client, outbox: &mut Outbox) -> Result<DomainState, String> {
+    if flush(client, outbox)?.is_some() {
+        match client.snapshot() {
+            Ok(snapshot) => outbox.confirm(snapshot).map_err(outbox_error)?,
+            Err(ClientError::Transport) => {}
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+    outbox.projection(config)
+}
+
+fn outbox_error(error: std::io::Error) -> String {
+    format!("sync outbox: {error}")
 }
 
 fn open_outbox(dir: &Path, config: &Config) -> Result<Outbox, String> {
-    Outbox::open(dir, config).map_err(|error| format!("sync outbox: {error}"))
+    Outbox::open(dir, config).map_err(outbox_error)
 }
 
-fn flush(client: &Client, outbox: &mut Outbox) -> Result<Numbers, String> {
+/// None means the authority is unreachable; its cached projection remains usable.
+fn flush(client: &Client, outbox: &mut Outbox) -> Result<Option<Numbers>, String> {
     let mut assigned = Numbers::new();
     while let Some(op) = outbox.first() {
         let id = op.id;
@@ -61,23 +72,37 @@ fn flush(client: &Client, outbox: &mut Outbox) -> Result<Numbers, String> {
                 op_id: id,
                 reason: "the token cannot write".into(),
             },
+            Err(ClientError::Transport) => return Ok(None),
             Err(error) => {
                 return Err(format!(
                     "{error}; operation {id} is queued and will be retried on the next command"
                 ))
             }
         };
-        outbox
-            .acknowledge(id)
-            .map_err(|error| format!("sync outbox: {error}"))?;
         match outcome {
-            OpResult::Accepted { numbers, .. } => assigned.extend(numbers),
+            OpResult::Accepted { seq, numbers, .. } => {
+                let snapshot = match client.snapshot() {
+                    Ok(snapshot) => snapshot,
+                    Err(ClientError::Transport) => return Ok(None),
+                    Err(error) => return Err(format!("{error}; operation {id} is still queued")),
+                };
+                if snapshot.seq < seq {
+                    return Err(format!(
+                        "authority returned a snapshot before operation {id}"
+                    ));
+                }
+                outbox
+                    .acknowledge(id, Some(snapshot))
+                    .map_err(outbox_error)?;
+                assigned.extend(numbers);
+            }
             OpResult::Rejected { reason, .. } => {
+                outbox.acknowledge(id, None).map_err(outbox_error)?;
                 return Err(format!("authority refused operation {id}: {reason}"));
             }
         }
     }
-    Ok(assigned)
+    Ok(Some(assigned))
 }
 
 pub(super) fn transition<T>(
@@ -98,8 +123,7 @@ pub(super) fn transition_numbered<T>(
     };
     let client = Client::new(&config);
     let mut outbox = open_outbox(store.path(), &config)?;
-    flush(&client, &mut outbox)?;
-    let mut state = snapshot(&config, &client)?;
+    let mut state = refresh(&config, &client, &mut outbox)?;
     let (result, ops) = acting_as(&config.actor, || record_ops(|| work(&mut state)));
     let (result, changed) = result?;
     if !changed {
@@ -118,10 +142,10 @@ pub(super) fn transition_numbered<T>(
         ),
     };
     config.wire_op(&mut op)?;
-    outbox
-        .enqueue(op)
-        .map_err(|error| format!("sync outbox: {error}"))?;
-    let numbers = flush(&client, &mut outbox)?;
+    let id = op.id;
+    outbox.enqueue(op).map_err(outbox_error)?;
+    let numbers = flush(&client, &mut outbox)?
+        .ok_or_else(|| format!("operation {id} is queued offline; run tsk list to retry it"))?;
     Ok((result, Some(numbers)))
 }
 
@@ -142,7 +166,7 @@ mod tests {
             SyncServer::bind("127.0.0.1:0".parse().unwrap(), Authority::load(db).unwrap()).unwrap();
         let address = server.local_addr();
         let serve = std::thread::spawn(move || {
-            for _ in 0..9 {
+            for _ in 0..12 {
                 server.serve_one().unwrap();
             }
         });

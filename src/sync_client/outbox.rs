@@ -7,9 +7,12 @@ use std::{
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::{domain::Op, fsperm};
+use crate::{
+    domain::{DomainState, Op, STORE_FORMAT_VERSION},
+    fsperm,
+};
 
-use super::Config;
+use super::{Config, Snapshot};
 
 const FILE: &str = "sync-outbox.json";
 const VERSION: u32 = 1;
@@ -22,6 +25,8 @@ struct Document {
     endpoint: String,
     actor: String,
     pending: Vec<Op>,
+    #[serde(default)]
+    confirmed: Option<Snapshot>,
 }
 
 /// Hold the workspace lock from load through any push and acknowledgment. A retry
@@ -46,6 +51,7 @@ impl Outbox {
                 endpoint: endpoint.clone(),
                 actor: config.actor.clone(),
                 pending: Vec::new(),
+                confirmed: None,
             },
             Err(error) => return Err(error),
         };
@@ -76,6 +82,47 @@ impl Outbox {
         self.document.pending.first()
     }
 
+    pub(crate) fn confirm(&mut self, snapshot: Snapshot) -> io::Result<()> {
+        self.check_snapshot(&snapshot)?;
+        self.document.confirmed = Some(snapshot);
+        self.save()
+    }
+
+    fn check_snapshot(&self, snapshot: &Snapshot) -> io::Result<()> {
+        if snapshot.state.format_version() != STORE_FORMAT_VERSION {
+            return Err(io::Error::other("unsupported sync snapshot format"));
+        }
+        if self
+            .document
+            .confirmed
+            .as_ref()
+            .is_some_and(|old| snapshot.seq < old.seq)
+        {
+            return Err(io::Error::other("sync authority snapshot moved backwards"));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn projection(&self, config: &Config) -> Result<DomainState, String> {
+        let mut snapshot = self
+            .document
+            .confirmed
+            .clone()
+            .ok_or("sync authority unavailable and no confirmed snapshot is cached")?;
+        self.check_snapshot(&snapshot)
+            .map_err(|error| error.to_string())?;
+        for op in &self.document.pending {
+            snapshot
+                .state
+                .apply(op)
+                .map_err(|error| format!("cannot replay queued operation {}: {error}", op.id))?;
+        }
+        // CLI commands require authority numbers for presentation. Provisional
+        // identifiers are a separate surface; keep pending creates in the journal.
+        snapshot.state.hide_unnumbered_for_online_cli();
+        config.project_snapshot(snapshot)
+    }
+
     pub(crate) fn enqueue(&mut self, op: Op) -> io::Result<()> {
         if op.actor != self.document.actor
             || self.document.pending.iter().any(|old| old.id == op.id)
@@ -88,11 +135,15 @@ impl Outbox {
         self.save()
     }
 
-    pub(crate) fn acknowledge(&mut self, id: Uuid) -> io::Result<()> {
+    pub(crate) fn acknowledge(&mut self, id: Uuid, confirmed: Option<Snapshot>) -> io::Result<()> {
         if !self.first().is_some_and(|op| op.id == id) {
             return Err(io::Error::other(
                 "sync outbox acknowledgment is out of order",
             ));
+        }
+        if let Some(snapshot) = confirmed {
+            self.check_snapshot(&snapshot)?;
+            self.document.confirmed = Some(snapshot);
         }
         self.document.pending.remove(0);
         self.save()
@@ -142,8 +193,14 @@ mod tests {
         );
         {
             let mut outbox = Outbox::open(&dir, &config).unwrap();
+            outbox
+                .confirm(Snapshot {
+                    seq: 0,
+                    state: DomainState::new(),
+                })
+                .unwrap();
             outbox.enqueue(op.clone()).unwrap();
-            assert!(outbox.acknowledge(Uuid::new_v4()).is_err());
+            assert!(outbox.acknowledge(Uuid::new_v4(), None).is_err());
         }
         let mut other = Config::parse(&super::super::tests::valid()).unwrap();
         other.workspace = Uuid::new_v4();
@@ -151,7 +208,17 @@ mod tests {
         {
             let mut outbox = Outbox::open(&dir, &config).unwrap();
             assert_eq!(outbox.first(), Some(&op));
-            outbox.acknowledge(op.id).unwrap();
+            assert!(outbox
+                .projection(&config)
+                .unwrap()
+                .hidden_assignees()
+                .contains("example"));
+            outbox.acknowledge(op.id, None).unwrap();
+            assert!(!outbox
+                .projection(&config)
+                .unwrap()
+                .hidden_assignees()
+                .contains("example"));
         }
         assert!(Outbox::open(&dir, &config).unwrap().first().is_none());
         #[cfg(unix)]

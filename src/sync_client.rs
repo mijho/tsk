@@ -221,7 +221,7 @@ fn valid_endpoint(uri: &Uri) -> bool {
         && (uri.scheme_str() == Some("https") || (uri.scheme_str() == Some("http") && loopback))
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Snapshot {
     pub seq: i64,

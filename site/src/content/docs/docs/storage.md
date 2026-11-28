@@ -28,7 +28,7 @@ Where tsk keeps your tasks and settings, how to configure it, and how to back it
 | `tsk.json.pre-restore-<time>` | The store a [restore](#restore) replaced; the newest five are kept |
 | `config.toml` | Your [settings](#configuration) |
 | `sync.toml` | Optional [online workspace](#online-workspace) settings and bearer token |
-| `sync-outbox.json` | Online workspace operations waiting for server confirmation |
+| `sync-outbox.json` | Cached workspace snapshot and operations waiting for confirmation |
 | `trash.jsonl` | [Deleted tasks](#deleted-tasks) |
 | `delivery.json` | Which [starter tasks](#starter-tasks) and release notes this directory has received |
 | `backup-status.json` | Each backup target's last success, last attempt, and last error |
@@ -42,7 +42,7 @@ Where tsk keeps your tasks and settings, how to configure it, and how to back it
 
 ## Online workspace
 
-Use a separate state directory for an online workspace. The CLI reads the server's snapshot and waits for the server to confirm writes. It does not upload or change local `tsk.json`.
+Use a separate state directory for an online workspace. The CLI reads the server's snapshot and queues writes until the server confirms them. It does not upload or change local `tsk.json`.
 
 1. Get the server origin, workspace UUID, actor name, and bearer token from the workspace maintainer.
 2. Create `sync.toml` in the separate state directory. On Unix, set its permissions to `0600`.
@@ -65,6 +65,7 @@ token = "replace-with-your-token"
 - Use the actor your token was issued for. Online, `you` and `me` refer to the maintainer, not the local `[board] me` name.
 - Online mode is CLI-only. Status changes do not launch agents or automatically start tasks released by completion. Dispatch, reply delivery, backup, and restore from local trash are unavailable.
 - If a write loses its connection after it is queued, run `tsk list` to retry it and check the result. Do not repeat the original command.
+- After the first successful connection, the CLI can use its cached snapshot offline. Edits to existing tasks appear locally, but new tasks appear in lists only after the server assigns their numbers.
 
 Keep `sync.toml` private and out of version control. To use local mode, select a state directory without it.
 
