@@ -136,7 +136,7 @@ impl Outbox {
     }
 
     pub(crate) fn acknowledge(&mut self, id: Uuid, confirmed: Option<Snapshot>) -> io::Result<()> {
-        if !self.first().is_some_and(|op| op.id == id) {
+        if self.first().is_none_or(|op| op.id != id) {
             return Err(io::Error::other(
                 "sync outbox acknowledgment is out of order",
             ));
