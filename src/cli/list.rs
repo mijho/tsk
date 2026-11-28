@@ -417,7 +417,8 @@ fn parse_sort(value: &str) -> Result<SortBy, String> {
 /// Load tasks in the requested scope and view, ordered by their displayed status groups.
 pub fn run(input: ListInput) -> Result<ListResult, ListError> {
     let store = TaskStore::new(input.state_dir.unwrap_or_else(default_state_dir));
-    let domain = super::online::load(&store).map_err(ListError::Store)?;
+    let (domain, trash) = super::online::load(&store, input.deleted && input.task.is_none())
+        .map_err(ListError::Store)?;
     if let Some(task_address) = input.task {
         // Single-task listing ignores cwd and filters, and includes complete readable detail.
         let task = domain
@@ -476,7 +477,7 @@ pub fn run(input: ListInput) -> Result<ListResult, ListError> {
     };
     if view == ListView::Deleted {
         return deleted_rows(
-            &store,
+            trash,
             &domain,
             &scope,
             &thread_filter,
@@ -590,16 +591,13 @@ pub fn run(input: ListInput) -> Result<ListResult, ListError> {
 /// render exactly like live rows and keep their `T<n>` number. Notices are skipped
 /// in both places.
 fn deleted_rows(
-    store: &TaskStore,
+    trash: Vec<crate::store::TrashLine>,
     domain: &crate::domain::DomainState,
     scope: &Option<TaskScope>,
     thread_filter: &ThreadFilter,
     assignee: Option<&str>,
     include_scope: bool,
 ) -> Result<ListResult, ListError> {
-    let trash = store
-        .load_trash()
-        .map_err(|error| ListError::Store(error.to_string()))?;
     let identities = PathIdentityCache::default();
     let in_view = |task: &crate::domain::Task| {
         !task.is_notice()

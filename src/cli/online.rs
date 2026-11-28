@@ -20,10 +20,21 @@ fn config(dir: &Path) -> Result<Option<Config>, String> {
     Config::load(dir).map_err(|error| format!("sync configuration: {error}"))
 }
 
-pub(super) fn load(store: &TaskStore) -> Result<DomainState, String> {
+pub(super) fn load(
+    store: &TaskStore,
+    include_trash: bool,
+) -> Result<(DomainState, Vec<crate::store::TrashLine>), String> {
     match config(store.path())? {
-        Some(config) => snapshot(&config, &Client::new(&config)),
-        None => store.load().map_err(|error| error.to_string()),
+        Some(config) => Ok((snapshot(&config, &Client::new(&config))?, Vec::new())),
+        None => {
+            let domain = store.load().map_err(|error| error.to_string())?;
+            let trash = if include_trash {
+                store.load_trash().map_err(|error| error.to_string())?
+            } else {
+                Vec::new()
+            };
+            Ok((domain, trash))
+        }
     }
 }
 
@@ -93,12 +104,12 @@ mod tests {
         let mut db = rusqlite::Connection::open_in_memory().unwrap();
         db::migrate(&mut db).unwrap();
         let writer = tokens::add(&db, "alice", tokens::Scope::Write).unwrap();
-        let reader = tokens::add(&db, "bob", tokens::Scope::Read).unwrap();
+        let second_writer = tokens::add(&db, "bob", tokens::Scope::Write).unwrap();
         let mut server =
             SyncServer::bind("127.0.0.1:0".parse().unwrap(), Authority::load(db).unwrap()).unwrap();
         let address = server.local_addr();
         let serve = std::thread::spawn(move || {
-            for _ in 0..5 {
+            for _ in 0..9 {
                 server.serve_one().unwrap();
             }
         });
@@ -111,10 +122,11 @@ mod tests {
             }
         }
         let _cleanup = Cleanup(temp.clone());
-        let clients = [("alice", writer), ("bob", reader)].map(|(actor, token)| {
+        let clients = [("alice", writer), ("bob", second_writer)].map(|(actor, token)| {
             let dir = temp.join(actor);
             let project = dir.join("my-project");
             fs::create_dir_all(&project).unwrap();
+            fs::write(dir.join("config.toml"), "[board]\nme = \"carol\"\n").unwrap();
             let mut file =
                 crate::fsperm::create_private_file(&dir.join(crate::sync_client::CONFIG_FILE))
                     .unwrap();
@@ -150,24 +162,40 @@ token = "{token}"
                 "shared task",
                 "-p",
                 alice_project.to_str().unwrap(),
+                "--assignee",
+                "carol",
                 "--json",
             ],
         );
         assert_eq!(added.code, 0, "{added:?}");
         let added: serde_json::Value = serde_json::from_str(&added.stdout).unwrap();
         assert_eq!(added["number"], 1);
+        assert_eq!(added["assignee"], "carol");
 
-        let started = run(&alice, &["status", "T1", "started"]);
-        assert_eq!(started.code, 0, "{started:?}");
+        let blocked = run(&alice, &["status", "T1", "blocked", "--on", "carol"]);
+        assert_eq!(blocked.code, 0, "{blocked:?}");
+        let edited = run(&bob, &["edit", "T1", "--title", "edited by Bob"]);
+        assert_eq!(edited.code, 0, "{edited:?}");
         let listed = run(&bob, &["list", "T1", "--json"]);
         assert_eq!(listed.code, 0, "{listed:?}");
         let listed: serde_json::Value = serde_json::from_str(&listed.stdout).unwrap();
         assert_eq!(listed[0]["number"], 1);
         assert_eq!(listed[0]["project"], bob_project.to_str().unwrap());
-        assert_eq!(listed[0]["status"], "started");
-        assert_eq!(listed[0]["activity"][0]["by"], "alice");
+        assert_eq!(listed[0]["status"], "blocked");
+        assert_eq!(listed[0]["title"], "edited by Bob");
+        assert_eq!(listed[0]["block"]["on"], "other:carol");
+        assert_eq!(listed[0]["activity"][0]["by"], "bob");
+        assert_eq!(listed[0]["activity"][1]["by"], "alice");
+        let filtered = run(&bob, &["list", "--all", "--assignee", "carol", "--json"]);
+        assert_eq!(filtered.code, 0, "{filtered:?}");
+        let filtered: serde_json::Value = serde_json::from_str(&filtered.stdout).unwrap();
+        assert_eq!(filtered[0]["number"], 1);
+        let deleted = run(&bob, &["list", "--deleted", "--all", "--json"]);
+        assert_eq!(deleted.code, 0, "{deleted:?}");
+        assert_eq!(deleted.stdout.trim(), "[]");
         assert!(!alice.join("tsk.json").exists());
         assert!(!bob.join("tsk.json").exists());
+        assert!(!bob.join("tsk.json.lock").exists());
 
         let refused = run(&bob, &["reply", "T1", "should not launch", "--send"]);
         assert_eq!(refused.code, 1, "{refused:?}");

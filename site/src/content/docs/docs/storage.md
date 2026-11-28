@@ -61,7 +61,7 @@ token = "replace-with-your-token"
 - Use HTTPS. Plain HTTP is allowed only for a loopback IP address.
 - The endpoint selects the workspace. The server hosts one workspace and does not check the configured workspace UUID.
 - Use the same project UUID on each host, with that host's absolute path. Map every project used by the workspace. Only project UUIDs, not these paths, are sent to the server.
-- Use the actor your token was issued for. `you` is reserved for the maintainer token.
+- Use the actor your token was issued for. Online, `you` and `me` refer to the maintainer, not the local `[board] me` name.
 - Online mode is CLI-only. Status changes do not launch agents or automatically start tasks released by completion. Dispatch, reply delivery, backup, and restore from local trash are unavailable.
 - If a write loses its connection, check the board with `tsk list` before repeating it. The server may have received it.
 

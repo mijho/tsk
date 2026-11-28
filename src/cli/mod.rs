@@ -61,12 +61,15 @@ where
         .into_iter()
         .map(|argument| argument.as_ref().to_owned())
         .collect::<Vec<_>>();
-    // Every change a verb makes is recorded as made by the agent `TSK_AGENT` names, or you.
-    // Your handle reads as the store's `[board] me`, which typed names also accept.
+    // Local commands resolve the personal `[board] me` alias. An online workspace
+    // has a single maintainer identity, independent of a client's local display name.
     let dir = command_state_dir(&args);
-
-    let profiles = crate::agents::AgentProfiles::load(&dir).unwrap_or_default();
-    let owner = crate::agents::OwnerName::load(&dir, &profiles).name;
+    let owner = if Ok(false) == online::configured(&dir) {
+        let profiles = crate::agents::AgentProfiles::load(&dir).unwrap_or_default();
+        crate::agents::OwnerName::load(&dir, &profiles).name
+    } else {
+        None
+    };
     crate::domain::with_owner_name(owner, || {
         crate::domain::acting_as(&crate::domain::actor_from_env(), || {
             run_verb(args, &mut stdin, stdin_is_tty, terminal_width)
