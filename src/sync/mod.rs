@@ -7,11 +7,4 @@ pub mod db;
 pub mod server;
 pub mod tokens;
 
-/// The protocol version this server speaks.
-pub const PROTOCOL_VERSION: u32 = 1;
-
-/// The oldest client protocol this server still answers.
-pub const MIN_PROTOCOL_VERSION: u32 = 1;
-
-/// The request header that names the client's protocol version.
-pub const PROTOCOL_HEADER: &str = "X-Tsk-Protocol";
+pub use crate::sync_client::{MIN_PROTOCOL_VERSION, PROTOCOL_HEADER, PROTOCOL_VERSION};

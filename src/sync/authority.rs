@@ -5,25 +5,12 @@
 use std::collections::BTreeMap;
 
 use rusqlite::{params, Connection, OptionalExtension};
-use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::db::DbError;
 use crate::domain::{DomainState, Intent, Op};
 
-/// What became of one submitted op.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case", tag = "status", deny_unknown_fields)]
-pub enum OpResult {
-    /// Applied at `seq`; `numbers` are the tasks it created, by id.
-    Accepted {
-        op_id: Uuid,
-        seq: i64,
-        numbers: BTreeMap<Uuid, u64>,
-    },
-    /// Not applied, and never will be: resend a new op instead.
-    Rejected { op_id: Uuid, reason: String },
-}
+pub use crate::sync_client::OpResult;
 
 /// The authoritative state and the database it lives in.
 pub struct Authority {

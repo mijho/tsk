@@ -6,7 +6,7 @@ use std::net::SocketAddr;
 use serde::Deserialize;
 use tiny_http::{Header, Method, Request, Response, Server};
 
-use super::authority::{Authority, OpResult};
+use super::authority::Authority;
 use super::tokens::Scope;
 use crate::domain::Op;
 
@@ -296,19 +296,13 @@ fn text(status: u16, body: &str) -> Reply {
     Response::from_string(body).with_status_code(status)
 }
 
-/// What a batch returns, for clients and tests.
-#[derive(Debug, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct OpsResponse {
-    pub results: Vec<OpResult>,
-}
-
 #[cfg(test)]
 mod tests {
     use std::io::Write;
 
     use super::*;
     use crate::domain::{Intent, ProvenanceOrigin, TaskScope};
+    use crate::sync_client::{OpResult, OpsResponse};
 
     fn request(
         addr: SocketAddr,

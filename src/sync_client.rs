@@ -3,12 +3,37 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
+use std::time::Duration;
 
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use toml_edit::{DocumentMut, Item};
 use ureq::http::Uri;
 use uuid::Uuid;
 
-use crate::domain::OWNER;
+use crate::domain::{DomainState, Op, OWNER};
+
+/// The protocol version this server speaks.
+pub const PROTOCOL_VERSION: u32 = 1;
+
+/// The oldest client protocol this server still answers.
+pub const MIN_PROTOCOL_VERSION: u32 = 1;
+
+/// The request header that names the client's protocol version.
+pub const PROTOCOL_HEADER: &str = "X-Tsk-Protocol";
+
+/// What became of one submitted op.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "status", deny_unknown_fields)]
+pub enum OpResult {
+    /// Applied at `seq`; `numbers` are the tasks it created, by id.
+    Accepted {
+        op_id: Uuid,
+        seq: i64,
+        numbers: BTreeMap<Uuid, u64>,
+    },
+    /// Not applied, and never will be: resend a new op instead.
+    Rejected { op_id: Uuid, reason: String },
+}
 
 /// The private sidecar in a CLI state directory. Its absence leaves the CLI local.
 pub const CONFIG_FILE: &str = "sync.toml";
@@ -159,9 +184,210 @@ fn valid_endpoint(uri: &Uri) -> bool {
         && (uri.scheme_str() == Some("https") || (uri.scheme_str() == Some("http") && loopback))
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Snapshot {
+    pub seq: i64,
+    pub state: DomainState,
+}
+
+#[derive(Debug, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct OpsResponse {
+    pub results: Vec<OpResult>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum ClientError {
+    Http(u16),
+    Transport,
+    InvalidResponse,
+    InvalidBatch,
+}
+
+impl std::fmt::Display for ClientError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Http(status) => write!(f, "sync authority returned HTTP {status}"),
+            Self::Transport => f.write_str("could not exchange data with the sync authority"),
+            Self::InvalidResponse => f.write_str("invalid response from the sync authority"),
+            Self::InvalidBatch => f.write_str("invalid sync operation batch"),
+        }
+    }
+}
+
+impl std::error::Error for ClientError {}
+
+pub struct Client {
+    endpoint: Uri,
+    actor: String,
+    authorization: ureq::http::HeaderValue,
+    agent: ureq::Agent,
+}
+
+impl Client {
+    pub fn new(config: &Config) -> Self {
+        let mut builder = ureq::Agent::config_builder()
+            .max_redirects(0)
+            .timeout_global(Some(Duration::from_secs(15)));
+        if config.endpoint.scheme_str() == Some("http") {
+            builder = builder.proxy(None);
+        }
+        #[cfg(windows)]
+        {
+            use ureq::tls::{TlsConfig, TlsProvider};
+            builder = builder.tls_config(
+                TlsConfig::builder()
+                    .provider(TlsProvider::NativeTls)
+                    .build(),
+            );
+        }
+        Self {
+            endpoint: config.endpoint.clone(),
+            actor: config.actor.clone(),
+            authorization: config.authorization(),
+            agent: ureq::Agent::new_with_config(builder.build()),
+        }
+    }
+
+    pub fn snapshot(&self) -> Result<Snapshot, ClientError> {
+        let response = self
+            .agent
+            .get(self.url("snapshot"))
+            .header(PROTOCOL_HEADER, PROTOCOL_VERSION.to_string())
+            .header("Authorization", self.authorization.clone())
+            .call();
+        let snapshot: Snapshot = decode(response, 64 << 20)?;
+        if snapshot.seq < 0 {
+            return Err(ClientError::InvalidResponse);
+        }
+        Ok(snapshot)
+    }
+
+    pub fn push(&self, ops: &[Op]) -> Result<Vec<OpResult>, ClientError> {
+        if ops.is_empty() || ops.iter().any(|op| op.actor != self.actor) {
+            return Err(ClientError::InvalidBatch);
+        }
+        #[derive(Serialize)]
+        struct OpsRequest<'a> {
+            ops: &'a [Op],
+        }
+        let body =
+            serde_json::to_vec(&OpsRequest { ops }).map_err(|_| ClientError::InvalidBatch)?;
+        if body.len() > 4 << 20 {
+            return Err(ClientError::InvalidBatch);
+        }
+        let response = self
+            .agent
+            .post(self.url("ops"))
+            .header(PROTOCOL_HEADER, PROTOCOL_VERSION.to_string())
+            .header("Authorization", self.authorization.clone())
+            .header("Content-Type", "application/json")
+            .send(body);
+        let OpsResponse { results } = decode(response, 16 << 20)?;
+        if results.len() != ops.len()
+            || ops.iter().zip(&results).any(|(op, result)| match result {
+                OpResult::Accepted { op_id, seq, .. } => *op_id != op.id || *seq <= 0,
+                OpResult::Rejected { op_id, .. } => *op_id != op.id,
+            })
+        {
+            return Err(ClientError::InvalidResponse);
+        }
+        Ok(results)
+    }
+
+    fn url(&self, route: &str) -> String {
+        format!(
+            "{}/{route}",
+            self.endpoint.to_string().trim_end_matches('/')
+        )
+    }
+}
+
+fn decode<T: DeserializeOwned>(
+    response: Result<ureq::http::Response<ureq::Body>, ureq::Error>,
+    limit: u64,
+) -> Result<T, ClientError> {
+    let mut response = response.map_err(|error| match error {
+        ureq::Error::StatusCode(status) => ClientError::Http(status),
+        _ => ClientError::Transport,
+    })?;
+    if response.status() != 200 {
+        return Err(ClientError::Http(response.status().as_u16()));
+    }
+    let body = response
+        .body_mut()
+        .with_config()
+        .limit(limit)
+        .read_to_vec()
+        .map_err(|_| ClientError::Transport)?;
+    serde_json::from_slice(&body).map_err(|_| ClientError::InvalidResponse)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "sync-server")]
+    #[test]
+    fn two_clients_see_only_the_authority_snapshot() {
+        use crate::domain::{Intent, ProvenanceOrigin, TaskScope};
+        use crate::sync::{authority::Authority, db, server::SyncServer, tokens};
+
+        let mut db = rusqlite::Connection::open_in_memory().unwrap();
+        db::migrate(&mut db).unwrap();
+        let writer = tokens::add(&db, "mark", tokens::Scope::Write).unwrap();
+        let reader = tokens::add(&db, "reader", tokens::Scope::Read).unwrap();
+        let authority = Authority::load(db).unwrap();
+        let mut server = SyncServer::bind("127.0.0.1:0".parse().unwrap(), authority).unwrap();
+        let endpoint = server.local_addr();
+        let serve = std::thread::spawn(move || {
+            for _ in 0..4 {
+                server.serve_one().unwrap();
+            }
+        });
+        let client = |actor: &str, token: &str| {
+            let mut config = Config::parse(&valid()).unwrap();
+            config.endpoint = format!("http://{endpoint}").parse().unwrap();
+            config.actor = actor.into();
+            config.token = token.into();
+            Client::new(&config)
+        };
+        let writer = client("mark", &writer);
+        let reader = client("reader", &reader);
+        assert!(reader.snapshot().unwrap().state.tasks().is_empty());
+        let task = Uuid::new_v4();
+        let op = Op::local(
+            "mark",
+            Intent::Create {
+                task,
+                title: "shared".into(),
+                notes: None,
+                scope: TaskScope::Global,
+                provenance: ProvenanceOrigin::Manual,
+                thread: None,
+                assignee: None,
+                base: None,
+                due: None,
+                after: vec![],
+                steps: vec![],
+            },
+        );
+        assert!(matches!(
+            writer.push(std::slice::from_ref(&op)).unwrap().as_slice(),
+            [OpResult::Accepted { op_id, seq: 1, numbers }]
+                if *op_id == op.id && numbers[&task] == 1
+        ));
+        let snapshot = reader.snapshot().unwrap();
+        assert_eq!(snapshot.seq, 1);
+        assert_eq!(snapshot.state.get(task).unwrap().title, "shared");
+        let op = Op {
+            actor: "reader".into(),
+            ..op
+        };
+        assert_eq!(reader.push(&[op]).unwrap_err(), ClientError::Http(403));
+        serve.join().unwrap();
+    }
 
     const PROJECT: &str = if cfg!(windows) {
         "C:/example/tsk"
