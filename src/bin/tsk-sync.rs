@@ -10,6 +10,7 @@ const USAGE: &str = "\
 usage: tsk-sync migrate <config.toml>
        tsk-sync serve <config.toml>
        tsk-sync token add <config.toml> <actor> [--read]
+       tsk-sync token add <config.toml> --owner
        tsk-sync token list <config.toml>
        tsk-sync token revoke <config.toml> <actor>";
 
@@ -18,6 +19,7 @@ enum Command {
     Migrate,
     Serve,
     TokenAdd { actor: String, scope: Scope },
+    TokenAddOwner,
     TokenList,
     TokenRevoke { actor: String },
 }
@@ -27,6 +29,7 @@ fn parse(args: &[String]) -> Option<(Command, PathBuf)> {
     let (command, config) = match words.as_slice() {
         ["migrate", config] => (Command::Migrate, config),
         ["serve", config] => (Command::Serve, config),
+        ["token", "add", config, "--owner"] => (Command::TokenAddOwner, config),
         ["token", "add", config, actor] => (
             Command::TokenAdd {
                 actor: actor.to_string(),
@@ -34,7 +37,7 @@ fn parse(args: &[String]) -> Option<(Command, PathBuf)> {
             },
             config,
         ),
-        ["token", "add", config, actor, "--read"] => (
+        ["token", "add", config, actor, "--read"] if *actor != "--owner" => (
             Command::TokenAdd {
                 actor: actor.to_string(),
                 scope: Scope::Read,
@@ -85,6 +88,11 @@ fn run(command: Command, config: &Path) -> Result<(), Box<dyn std::error::Error>
         Command::TokenAdd { actor, scope } => {
             let token = tokens::add(&connection, &actor, scope)?;
             eprintln!("tsk-sync: a {scope} token for {actor}; it is shown only now");
+            println!("{token}");
+        }
+        Command::TokenAddOwner => {
+            let token = tokens::add_owner(&connection)?;
+            eprintln!("tsk-sync: a write token for the workspace maintainer; it is shown only now");
             println!("{token}");
         }
         Command::TokenList => {

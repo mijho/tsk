@@ -91,6 +91,10 @@ claim is refused. A stale claim is flagged, never auto-released (human status is
   `/health` needs `Authorization: Bearer <token>` (401 without one); `POST /ops` needs
   write scope (403). The token's actor is the op's actor: an op naming another is refused
   `actor-mismatch`. Ops keep their client `at`, so offline work keeps its time.
+- The server reserves `you` for the workspace maintainer. Provision it explicitly with
+  `tsk-sync token add <config> --owner`; ordinary token names cannot be `you` in any
+  casing. Remote commands use their token's configured actor, not `[board] me` or
+  `TSK_AGENT`. Those local settings do not grant maintainer permissions remotely.
 - Protocol version in every request; the server refuses below its minimum. The strict
   unknown-field rule moves from the file to the protocol. Every request but `/health`
   carries `X-Tsk-Protocol: <n>`; a missing, malformed, repeated, lower-than-minimum, or

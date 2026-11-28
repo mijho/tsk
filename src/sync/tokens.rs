@@ -7,6 +7,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use sha2::{Digest, Sha256};
 
 use super::db::DbError;
+use crate::domain::OWNER;
 
 /// What a token may do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,6 +64,20 @@ pub fn add(db: &Connection, actor: &str, scope: Scope) -> Result<String, DbError
             "an actor is a name with no control characters".into(),
         ));
     }
+    if actor.eq_ignore_ascii_case(OWNER) {
+        return Err(DbError::Corrupt(
+            "`you` is reserved; use `token add <config> --owner`".into(),
+        ));
+    }
+    issue(db, actor, scope)
+}
+
+/// Explicitly provision the workspace maintainer.
+pub fn add_owner(db: &Connection) -> Result<String, DbError> {
+    issue(db, OWNER, Scope::Write)
+}
+
+fn issue(db: &Connection, actor: &str, scope: Scope) -> Result<String, DbError> {
     // Two v4 UUIDs: 244 random bits from the OS generator.
     let token = format!(
         "tsk_{}{}",
@@ -126,6 +141,23 @@ mod tests {
         let mut db = Connection::open_in_memory().unwrap();
         super::super::db::migrate(&mut db).unwrap();
         db
+    }
+
+    #[test]
+    fn owner_actor_cannot_be_provisioned_as_an_ordinary_name() {
+        let db = db();
+        for alias in ["you", " You ", "YOU"] {
+            assert!(add(&db, alias, Scope::Write).is_err(), "{alias:?}");
+        }
+        assert!(list(&db).unwrap().is_empty());
+        let token = add_owner(&db).unwrap();
+        assert_eq!(
+            verify(&db, &token).unwrap(),
+            Some(Grant {
+                actor: OWNER.into(),
+                scope: Scope::Write,
+            })
+        );
     }
 
     #[test]
