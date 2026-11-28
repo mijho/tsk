@@ -22,6 +22,7 @@ pub mod setup_agent;
 pub mod store;
 #[cfg(feature = "sync-server")]
 pub mod sync;
+pub mod sync_client;
 #[cfg(all(test, unix))]
 #[path = "../tests/support/stub.rs"]
 pub(crate) mod test_stub;
