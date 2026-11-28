@@ -16,6 +16,7 @@ pub mod dispatch;
 pub mod edit;
 pub mod guide;
 pub mod list;
+mod online;
 pub mod parser;
 pub mod presenter;
 pub mod reply;
@@ -62,7 +63,10 @@ where
         .collect::<Vec<_>>();
     // Every change a verb makes is recorded as made by the agent `TSK_AGENT` names, or you.
     // Your handle reads as the store's `[board] me`, which typed names also accept.
-    let owner = owner_name(&args);
+    let dir = command_state_dir(&args);
+
+    let profiles = crate::agents::AgentProfiles::load(&dir).unwrap_or_default();
+    let owner = crate::agents::OwnerName::load(&dir, &profiles).name;
     crate::domain::with_owner_name(owner, || {
         crate::domain::acting_as(&crate::domain::actor_from_env(), || {
             run_verb(args, &mut stdin, stdin_is_tty, terminal_width)
@@ -70,9 +74,7 @@ where
     })
 }
 
-/// `[board] me` from the store the verb will use: its `--state-dir`, else the default.
-/// Settings errors are the board's to show; here they only fall back to `you`.
-fn owner_name(args: &[String]) -> Option<String> {
+fn command_state_dir(args: &[String]) -> std::path::PathBuf {
     let mut words = args.iter().skip(2).take_while(|word| *word != "--");
     let mut state_dir = None;
     while let Some(word) = words.next() {
@@ -82,9 +84,32 @@ fn owner_name(args: &[String]) -> Option<String> {
             state_dir = words.next().map(std::path::PathBuf::from);
         }
     }
-    let state_dir = state_dir.unwrap_or_else(crate::store::default_state_dir);
-    let profiles = crate::agents::AgentProfiles::load(&state_dir).unwrap_or_default();
-    crate::agents::OwnerName::load(&state_dir, &profiles).name
+    state_dir.unwrap_or_else(crate::store::default_state_dir)
+}
+
+fn online_refusal(verb: &str, message: &str, code: u8) -> CliOutput {
+    CliOutput {
+        stdout: String::new(),
+        stderr: format!("tsk {verb}: {}\n", crate::ui::terminal_text(message)),
+        code,
+    }
+}
+
+fn local_only(verb: &str, state_dir: Option<&std::path::Path>) -> Option<CliOutput> {
+    let default_dir = crate::store::default_state_dir;
+    let result = match state_dir {
+        Some(dir) => online::configured(dir),
+        None => online::configured(&default_dir()),
+    };
+    match result {
+        Ok(false) => None,
+        Ok(true) => Some(online_refusal(
+            verb,
+            "not available in an online workspace",
+            1,
+        )),
+        Err(error) => Some(online_refusal(verb, &error, 3)),
+    }
 }
 
 fn run_verb<R: Read>(
@@ -219,6 +244,9 @@ fn run_dispatch(args: Vec<String>) -> CliOutput {
     let Some(task) = input.task else {
         return presenter::dispatch_usage("task number is required");
     };
+    if let Some(refused) = local_only("dispatch", input.state_dir.as_deref()) {
+        return refused;
+    }
     if input.show_prompt {
         return match dispatch::show_prompt(task, input.base.as_deref(), input.state_dir) {
             Ok(preview) => presenter::prompt_preview(preview),
@@ -243,6 +271,9 @@ fn run_clean(args: Vec<String>) -> CliOutput {
     let Some(task) = input.task else {
         return presenter::clean_usage("task number is required");
     };
+    if let Some(refused) = local_only("clean", input.state_dir.as_deref()) {
+        return refused;
+    }
     share_fetch_window(&input.state_dir);
     if input.merge {
         let (state_dir, mut host) = dispatch::system_host(input.state_dir);
@@ -362,6 +393,27 @@ fn run_status(args: Vec<String>) -> CliOutput {
             "status is required"
         });
     };
+    let dir = input
+        .state_dir
+        .clone()
+        .unwrap_or_else(crate::store::default_state_dir);
+    match online::configured(&dir) {
+        Ok(true) => {
+            if input.again || input.clean || input.merge {
+                return online_refusal(
+                    "status",
+                    "launch, merge, and cleanup flags are not available in an online workspace",
+                    1,
+                );
+            }
+            return match status::run_online(task, status, input.block, Some(dir), input.force) {
+                Ok(result) => presenter::status(result),
+                Err(error) => presenter::status_rejected(error, task),
+            };
+        }
+        Ok(false) => {}
+        Err(error) => return presenter::status_rejected(status::StatusError::Store(error), task),
+    }
     // A start may launch the assigned agent (`--again` and `--no-dispatch` only reach here).
     if status == crate::domain::HumanStatus::Started {
         share_fetch_window(&input.state_dir);
@@ -468,6 +520,17 @@ fn run_reply(args: Vec<String>) -> CliOutput {
         });
     };
     if input.send {
+        let dir = input
+            .state_dir
+            .clone()
+            .unwrap_or_else(crate::store::default_state_dir);
+        match online::configured(&dir) {
+            Ok(true) => {
+                return online_refusal("reply", "--send is not available in an online workspace", 1)
+            }
+            Ok(false) => {}
+            Err(error) => return online_refusal("reply", &error, 3),
+        }
         return match reply::run_send(task, &text, input.state_dir) {
             Ok((result, outcome)) => presenter::replied_and_sent(result, &outcome),
             Err(error) => presenter::reply_rejected(error, task),
@@ -626,6 +689,9 @@ fn run_trash(args: Vec<String>) -> CliOutput {
     let Some(action) = input.action else {
         return presenter::trash_usage("trash action is required");
     };
+    if let Some(refused) = local_only("trash", input.state_dir.as_deref()) {
+        return refused;
+    }
     match action {
         parser::TrashAction::Restore { target } => {
             match trash::run_restore(target, input.state_dir) {

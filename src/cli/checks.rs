@@ -55,20 +55,19 @@ pub fn run(
     state_dir: Option<PathBuf>,
 ) -> Result<ChecksResult, ChecksError> {
     let store = TaskStore::new(state_dir.unwrap_or_else(default_state_dir));
-    store
-        .locked_transition_if_changed(|domain| {
-            let task_id = domain
-                .tasks()
-                .iter()
-                .find(|task| task_address.matches(task))
-                .map(|task| task.id);
-            let outcome = task_id.map_or(Err(ChecksError::UnknownTask), |task_id| {
-                apply(domain, task_id, action)
-            });
-            let changed = outcome.as_ref().is_ok_and(|(_, changed)| *changed);
-            Ok((outcome.map(|(result, _)| result), changed))
-        })
-        .map_err(ChecksError::Store)?
+    super::online::transition(&store, |domain| {
+        let task_id = domain
+            .tasks()
+            .iter()
+            .find(|task| task_address.matches(task))
+            .map(|task| task.id);
+        let outcome = task_id.map_or(Err(ChecksError::UnknownTask), |task_id| {
+            apply(domain, task_id, action)
+        });
+        let changed = outcome.as_ref().is_ok_and(|(_, changed)| *changed);
+        Ok((outcome.map(|(result, _)| result), changed))
+    })
+    .map_err(ChecksError::Store)?
 }
 
 fn apply(

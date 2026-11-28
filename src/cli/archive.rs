@@ -60,51 +60,50 @@ pub fn run_project(
     state_dir: Option<PathBuf>,
 ) -> Result<ProjectResult, ArchiveCliError> {
     let store = TaskStore::new(state_dir.unwrap_or_else(default_state_dir));
-    store
-        .locked_transition_if_changed(|domain: &mut DomainState| {
-            // Project verbs keep the old permissive path contract so outside-Git invocation
-            // directories, removed directories, and legacy relative scopes do not alter how an
-            // existing project is addressed.
-            let resolved = match crate::scope::resolve_permissive_project_path(
-                &name,
-                domain,
-                Some(&crate::context::snapshot_from_env()),
-            ) {
-                Ok(resolved) => resolved,
-                Err(error) => {
-                    return Ok((
-                        Err(ArchiveCliError::UnknownProject(error.message(&name))),
-                        false,
-                    ))
-                }
-            };
-            let result = apply(
-                domain,
-                Intent::SetProjectArchived {
-                    project: resolved.clone(),
-                    archived: archive,
-                },
-            );
-            match result {
-                Ok(changed) => {
-                    let name = domain.project_name(&resolved);
-                    Ok((
-                        Ok(ProjectResult {
-                            name,
-                            archived: archive,
-                        }),
-                        changed,
-                    ))
-                }
-                Err(_) => Ok((
-                    Err(ArchiveCliError::UnknownProject(format!(
-                        "no project named {name} has tasks"
-                    ))),
+    super::online::transition(&store, |domain: &mut DomainState| {
+        // Project verbs keep the old permissive path contract so outside-Git invocation
+        // directories, removed directories, and legacy relative scopes do not alter how an
+        // existing project is addressed.
+        let resolved = match crate::scope::resolve_permissive_project_path(
+            &name,
+            domain,
+            Some(&crate::context::snapshot_from_env()),
+        ) {
+            Ok(resolved) => resolved,
+            Err(error) => {
+                return Ok((
+                    Err(ArchiveCliError::UnknownProject(error.message(&name))),
                     false,
-                )),
+                ))
             }
-        })
-        .map_err(ArchiveCliError::Store)?
+        };
+        let result = apply(
+            domain,
+            Intent::SetProjectArchived {
+                project: resolved.clone(),
+                archived: archive,
+            },
+        );
+        match result {
+            Ok(changed) => {
+                let name = domain.project_name(&resolved);
+                Ok((
+                    Ok(ProjectResult {
+                        name,
+                        archived: archive,
+                    }),
+                    changed,
+                ))
+            }
+            Err(_) => Ok((
+                Err(ArchiveCliError::UnknownProject(format!(
+                    "no project named {name} has tasks"
+                ))),
+                false,
+            )),
+        }
+    })
+    .map_err(ArchiveCliError::Store)?
 }
 
 /// A successful project title change, or a repeat of one.
@@ -147,52 +146,51 @@ pub fn run_project_title(
     state_dir: Option<PathBuf>,
 ) -> Result<ProjectTitleResult, ProjectTitleError> {
     let store = TaskStore::new(state_dir.unwrap_or_else(default_state_dir));
-    store
-        .locked_transition_if_changed(|domain: &mut DomainState| {
-            let resolved = match crate::scope::resolve_permissive_project_path(
-                &name,
-                domain,
-                Some(&crate::context::snapshot_from_env()),
-            ) {
-                Ok(resolved) => resolved,
-                Err(error) => {
-                    return Ok((
-                        Err(ProjectTitleError::UnknownProject(error.message(&name))),
-                        false,
-                    ))
-                }
-            };
-            let outcome = match apply(
-                domain,
-                Intent::SetProjectTitle {
-                    project: resolved.clone(),
-                    title: title.clone(),
-                },
-            ) {
-                Ok(changed) => (
-                    Ok(ProjectTitleResult {
-                        title: domain.project_title(&resolved).map(str::to_string),
-                        path: resolved,
-                    }),
-                    changed,
-                ),
-                Err(ApplyError::Domain(DomainError::UnknownProject(_))) => (
-                    Err(ProjectTitleError::UnknownProject(format!(
-                        "no project named {name} has tasks"
-                    ))),
+    super::online::transition(&store, |domain: &mut DomainState| {
+        let resolved = match crate::scope::resolve_permissive_project_path(
+            &name,
+            domain,
+            Some(&crate::context::snapshot_from_env()),
+        ) {
+            Ok(resolved) => resolved,
+            Err(error) => {
+                return Ok((
+                    Err(ProjectTitleError::UnknownProject(error.message(&name))),
                     false,
-                ),
-                Err(ApplyError::Domain(error @ DomainError::ProjectTitleTaken { .. })) => {
-                    (Err(ProjectTitleError::TitleTaken(error.to_string())), false)
-                }
-                Err(error) => (
-                    Err(ProjectTitleError::InvalidTitle(error.to_string())),
-                    false,
-                ),
-            };
-            Ok(outcome)
-        })
-        .map_err(ProjectTitleError::Store)?
+                ))
+            }
+        };
+        let outcome = match apply(
+            domain,
+            Intent::SetProjectTitle {
+                project: resolved.clone(),
+                title: title.clone(),
+            },
+        ) {
+            Ok(changed) => (
+                Ok(ProjectTitleResult {
+                    title: domain.project_title(&resolved).map(str::to_string),
+                    path: resolved,
+                }),
+                changed,
+            ),
+            Err(ApplyError::Domain(DomainError::UnknownProject(_))) => (
+                Err(ProjectTitleError::UnknownProject(format!(
+                    "no project named {name} has tasks"
+                ))),
+                false,
+            ),
+            Err(ApplyError::Domain(error @ DomainError::ProjectTitleTaken { .. })) => {
+                (Err(ProjectTitleError::TitleTaken(error.to_string())), false)
+            }
+            Err(error) => (
+                Err(ProjectTitleError::InvalidTitle(error.to_string())),
+                false,
+            ),
+        };
+        Ok(outcome)
+    })
+    .map_err(ProjectTitleError::Store)?
 }
 
 /// Archive or unarchive one task by address.
@@ -207,72 +205,71 @@ pub fn run_task(
 ) -> Result<ArchiveResult, ArchiveCliError> {
     let store = TaskStore::new(state_dir.unwrap_or_else(default_state_dir));
     let display = display_for(&target);
-    store
-        .locked_transition_if_changed(|state: &mut DomainState| {
-            let found = state
-                .tasks()
-                .iter()
-                .find(|task| target.matches(task))
-                .map(|task| (task.id, task.number, task.title.clone(), task.soft_deleted));
-            let (outcome, changed) = match found {
-                None => (
-                    Err(ArchiveCliError::UnknownTask(format!(
-                        "{display} is not on the board"
-                    ))),
-                    false,
-                ),
-                Some((id, number, title, soft_deleted)) => {
-                    if soft_deleted {
-                        (
+    super::online::transition(&store, |state: &mut DomainState| {
+        let found = state
+            .tasks()
+            .iter()
+            .find(|task| target.matches(task))
+            .map(|task| (task.id, task.number, task.title.clone(), task.soft_deleted));
+        let (outcome, changed) = match found {
+            None => (
+                Err(ArchiveCliError::UnknownTask(format!(
+                    "{display} is not on the board"
+                ))),
+                false,
+            ),
+            Some((id, number, title, soft_deleted)) => {
+                if soft_deleted {
+                    (
+                        Err(ArchiveCliError::SoftDeleted(format!(
+                            "{display} is deleted"
+                        ))),
+                        false,
+                    )
+                } else {
+                    let Some(number) = number else {
+                        return Ok((
+                            Err(ArchiveCliError::UnknownTask(format!(
+                                "{display} is not on the board"
+                            ))),
+                            false,
+                        ));
+                    };
+                    let result = apply(
+                        state,
+                        Intent::SetArchived {
+                            task: id,
+                            archived: archive,
+                        },
+                    );
+                    match result {
+                        Ok(changed) => (
+                            Ok(ArchiveResult {
+                                number,
+                                title,
+                                archived: archive,
+                            }),
+                            changed,
+                        ),
+                        Err(ApplyError::Domain(DomainError::SoftDeleted(_))) => (
                             Err(ArchiveCliError::SoftDeleted(format!(
                                 "{display} is deleted"
                             ))),
                             false,
-                        )
-                    } else {
-                        let Some(number) = number else {
-                            return Ok((
-                                Err(ArchiveCliError::UnknownTask(format!(
-                                    "{display} is not on the board"
-                                ))),
-                                false,
-                            ));
-                        };
-                        let result = apply(
-                            state,
-                            Intent::SetArchived {
-                                task: id,
-                                archived: archive,
-                            },
-                        );
-                        match result {
-                            Ok(changed) => (
-                                Ok(ArchiveResult {
-                                    number,
-                                    title,
-                                    archived: archive,
-                                }),
-                                changed,
-                            ),
-                            Err(ApplyError::Domain(DomainError::SoftDeleted(_))) => (
-                                Err(ArchiveCliError::SoftDeleted(format!(
-                                    "{display} is deleted"
-                                ))),
-                                false,
-                            ),
-                            Err(_) => (
-                                Err(ArchiveCliError::UnknownTask(format!(
-                                    "{display} is not on the board"
-                                ))),
-                                false,
-                            ),
-                        }
+                        ),
+                        Err(_) => (
+                            Err(ArchiveCliError::UnknownTask(format!(
+                                "{display} is not on the board"
+                            ))),
+                            false,
+                        ),
                     }
                 }
-            };
-            Ok((outcome, changed))
-        })
-        .map_err(ArchiveCliError::Store)?
+            }
+        };
+        Ok((outcome, changed))
+    })
+    .map_err(ArchiveCliError::Store)?
 }
 
 /// Apply one archive or project intent as a local op; returns whether it changed anything.

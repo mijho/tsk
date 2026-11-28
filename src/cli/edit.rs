@@ -141,28 +141,27 @@ pub fn run(
         on: fields.on.zip(profiles),
     };
     let store = TaskStore::new(state_dir);
-    store
-        .locked_transition_if_changed(|state: &mut DomainState| {
-            let found = state
-                .tasks()
-                .iter()
-                .find(|task| target.matches(task))
-                .map(|task| Found {
-                    id: task.id,
-                    number: task.number,
-                    title: task.title.clone(),
-                    notes: task.notes.clone(),
-                    scope: task.scope.clone(),
-                    thread: task.thread.clone(),
-                    assignee: task.assigned(),
-                    base: task.base.clone(),
-                    due: task.due.clone(),
-                    after: state.after_numbers(task),
-                    soft_deleted: task.soft_deleted,
-                });
-            Ok(apply(state, found, &edit))
-        })
-        .map_err(EditError::Store)?
+    super::online::transition(&store, |state: &mut DomainState| {
+        let found = state
+            .tasks()
+            .iter()
+            .find(|task| target.matches(task))
+            .map(|task| Found {
+                id: task.id,
+                number: task.number,
+                title: task.title.clone(),
+                notes: task.notes.clone(),
+                scope: task.scope.clone(),
+                thread: task.thread.clone(),
+                assignee: task.assigned(),
+                base: task.base.clone(),
+                due: task.due.clone(),
+                after: state.after_numbers(task),
+                soft_deleted: task.soft_deleted,
+            });
+        Ok(apply(state, found, &edit))
+    })
+    .map_err(EditError::Store)?
 }
 
 /// The edit after the boundary resolved its names.

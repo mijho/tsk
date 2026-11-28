@@ -869,6 +869,26 @@ impl DomainState {
         &self.projects
     }
 
+    /// Remap a wire snapshot's project keys for this host's CLI. Remote undo is not
+    /// available; the authority's undo records do not belong in this working copy.
+    pub(crate) fn project_for_client<E>(
+        mut self,
+        mut map: impl FnMut(&str) -> Result<String, E>,
+    ) -> Result<Self, E> {
+        self.undo_stack.clear();
+        for task in &mut self.tasks {
+            if let TaskScope::Project { path } = &mut task.scope {
+                *path = map(path)?;
+            }
+        }
+        self.projects = self
+            .projects
+            .into_iter()
+            .map(|(key, record)| Ok((map(&key)?, record)))
+            .collect::<Result<_, E>>()?;
+        Ok(self)
+    }
+
     /// Whether the project record for `path` carries the archived flag.
     pub fn is_project_archived(&self, path: &str) -> bool {
         self.projects

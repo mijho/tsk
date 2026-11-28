@@ -162,6 +162,11 @@ pub fn accept(state: &mut DomainState, op: &Op) -> Result<(), String> {
     if let Some(reason) = server_refusal(op) {
         return Err(reason.to_string());
     }
+    op.clone().map_projects(|key| {
+        crate::sync_client::wire_project_id(key)
+            .map(|_| key.to_owned())
+            .ok_or_else(|| "invalid-project: a shared project needs a canonical UUID".to_owned())
+    })?;
     state.apply(op).map_err(|error| error.to_string())?;
     state.assign_numbers_for_persistence();
     // Release planning and launches are the server's later work (T20, T22).

@@ -301,7 +301,10 @@ pub fn run(args: impl IntoIterator<Item = impl AsRef<str>>) -> Result<(), Box<dy
         .map(|arg| arg.as_ref().to_owned())
         .collect();
     match resolve_mode(&args) {
-        AppMode::Board => run_board(),
+        AppMode::Board => {
+            refuse_online_ui(&default_state_dir())?;
+            run_board()
+        }
         AppMode::Capture => {
             // The router already refused any other argument after `capture`.
             let tail = args.iter().skip_while(|arg| *arg != "capture").skip(1);
@@ -309,9 +312,17 @@ pub fn run(args: impl IntoIterator<Item = impl AsRef<str>>) -> Result<(), Box<dy
                 .ok()
                 .flatten()
                 .unwrap_or_else(default_state_dir);
+            refuse_online_ui(&state_dir)?;
             run_capture(state_dir)
         }
     }
+}
+
+fn refuse_online_ui(state_dir: &std::path::Path) -> std::io::Result<()> {
+    if crate::sync_client::Config::load(state_dir)?.is_some() {
+        return Err(std::io::Error::other("online workspaces are CLI-only"));
+    }
+    Ok(())
 }
 
 /// Seed the quick-capture session onto the expanded quick-add page.

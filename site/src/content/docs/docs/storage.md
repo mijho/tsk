@@ -27,6 +27,7 @@ Where tsk keeps your tasks and settings, how to configure it, and how to back it
 | `tsk.json.v<N>` | The store as it was before tsk upgraded its format ([store version](#store-version)) |
 | `tsk.json.pre-restore-<time>` | The store a [restore](#restore) replaced; the newest five are kept |
 | `config.toml` | Your [settings](#configuration) |
+| `sync.toml` | Optional [online workspace](#online-workspace) settings and bearer token |
 | `trash.jsonl` | [Deleted tasks](#deleted-tasks) |
 | `delivery.json` | Which [starter tasks](#starter-tasks) and release notes this directory has received |
 | `backup-status.json` | Each backup target's last success, last attempt, and last error |
@@ -37,6 +38,34 @@ Where tsk keeps your tasks and settings, how to configure it, and how to back it
 | `launchers/` | Dispatch launchers. Each one deletes itself once its agent starts |
 | `cleanups/` | Marks of worktree removals under way. After an interrupted removal, the next cleanup refuses and says how to finish by hand |
 | `worktrees/` | [Dispatch](/docs/dispatch/#names) worktrees, one folder per repository, unless [`[dispatch]`](#worktree-location) moves them. Never backed up |
+
+## Online workspace
+
+Use a separate state directory for an online workspace. The CLI reads the server's snapshot and waits for the server to confirm writes. It does not upload or change local `tsk.json`.
+
+1. Get the server origin, workspace UUID, actor name, and bearer token from the workspace maintainer.
+2. Create `sync.toml` in the separate state directory. On Unix, set its permissions to `0600`.
+3. Use `TSK_STATE_DIR` or `--state-dir` to select that directory when running CLI commands.
+
+```toml
+[sync]
+endpoint = "https://tsk.example.com"
+workspace = "53884d0a-0e6d-46af-ba3d-b9c38207adf8"
+actor = "alice"
+token = "replace-with-your-token"
+
+[projects]
+"/home/alice/example" = "8c7c397d-54b5-4c82-869f-49d87d121cd7"
+```
+
+- Use HTTPS. Plain HTTP is allowed only for a loopback IP address.
+- The endpoint selects the workspace. The server hosts one workspace and does not check the configured workspace UUID.
+- Use the same project UUID on each host, with that host's absolute path. Map every project used by the workspace. Only project UUIDs, not these paths, are sent to the server.
+- Use the actor your token was issued for. `you` is reserved for the maintainer token.
+- Online mode is CLI-only. Status changes do not launch agents or automatically start tasks released by completion. Dispatch, reply delivery, backup, and restore from local trash are unavailable.
+- If a write loses its connection, check the board with `tsk list` before repeating it. The server may have received it.
+
+Keep `sync.toml` private and out of version control. To use local mode, select a state directory without it.
 
 ## Configuration
 

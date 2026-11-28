@@ -176,90 +176,93 @@ pub fn run(input: FlagAdd) -> Result<FlagAddResult, AddError> {
     let notes = input.notes.filter(|notes| !notes.trim().is_empty());
     let thread = input.thread;
     let base = input.base;
-    store
-        .locked_transition_if_changed(|domain| {
-            let mut snapshot = snapshot.clone();
-            adopt_stored_identity(&mut snapshot, domain);
-            let scope = match resolve_flag_scope(project.as_deref(), global, domain, &snapshot) {
-                Ok(scope) => scope,
-                Err(error) => {
-                    return Ok((
-                        Err(AddError::UnknownProject(error.message(
-                            project.as_deref().expect("only project flags can fail"),
-                        ))),
-                        false,
-                    ));
-                }
-            };
-            if let TaskScope::Project { path } = &scope {
-                if domain.is_project_archived(path) {
-                    let name = domain.project_name(path);
-                    return Ok((Err(AddError::ProjectArchived(name)), false));
-                }
+    let (result, numbers) = super::online::transition_numbered(&store, |domain| {
+        let mut snapshot = snapshot.clone();
+        adopt_stored_identity(&mut snapshot, domain);
+        let scope = match resolve_flag_scope(project.as_deref(), global, domain, &snapshot) {
+            Ok(scope) => scope,
+            Err(error) => {
+                return Ok((
+                    Err(AddError::UnknownProject(error.message(
+                        project.as_deref().expect("only project flags can fail"),
+                    ))),
+                    false,
+                ));
             }
-            if let Some(base) = base.as_deref() {
-                if let Err(error) = crate::git_base::validate_task_base(&scope, base, true) {
-                    return Ok((Err(AddError::UnknownBase(error)), false));
-                }
+        };
+        if let TaskScope::Project { path } = &scope {
+            if domain.is_project_archived(path) {
+                let name = domain.project_name(path);
+                return Ok((Err(AddError::ProjectArchived(name)), false));
             }
-            let outcome = if let Some(task) = existing_task(
-                domain,
-                &title,
-                &scope,
-                thread.as_deref(),
-                assignee.as_ref(),
-                base.as_deref(),
-                due.as_deref(),
-            ) {
-                Ok(FlagAddResult::Existing {
-                    id: task.id,
-                    number: task
-                        .number
-                        .expect("loaded tasks receive a number before CLI presentation"),
-                    title: task.title.clone(),
-                    project: scope_project(&task.scope),
-                    project_title: scope_title(domain, &task.scope),
-                    assignee: task.assigned(),
-                })
-            } else {
-                let project = scope_project(&scope);
-                let project_title = scope_title(domain, &scope);
-                let id = Uuid::new_v4();
-                let intent = Intent::Create {
-                    task: id,
-                    title: title.clone(),
-                    notes,
-                    scope,
-                    provenance: ProvenanceOrigin::Capture,
-                    thread,
-                    assignee,
-                    base,
-                    due,
-                    after: Vec::new(),
-                    steps: Vec::new(),
-                };
-                if let Err(error) = domain.apply_local(&current_actor(), intent) {
-                    return Ok((Err(AddError::Store(error.to_string())), false));
-                }
-                domain.assign_numbers_for_persistence();
-                let number = domain
-                    .get(id)
-                    .and_then(|task| task.number)
-                    .expect("new tasks receive a number while the store lock is held");
-                Ok(FlagAddResult::Created {
-                    id,
-                    number,
-                    title,
-                    project,
-                    project_title,
-                    assignee: domain.get(id).and_then(crate::domain::Task::assigned),
-                })
+        }
+        if let Some(base) = base.as_deref() {
+            if let Err(error) = crate::git_base::validate_task_base(&scope, base, true) {
+                return Ok((Err(AddError::UnknownBase(error)), false));
+            }
+        }
+        let outcome = if let Some(task) = existing_task(
+            domain,
+            &title,
+            &scope,
+            thread.as_deref(),
+            assignee.as_ref(),
+            base.as_deref(),
+            due.as_deref(),
+        ) {
+            Ok(FlagAddResult::Existing {
+                id: task.id,
+                number: task
+                    .number
+                    .expect("loaded tasks receive a number before CLI presentation"),
+                title: task.title.clone(),
+                project: scope_project(&task.scope),
+                project_title: scope_title(domain, &task.scope),
+                assignee: task.assigned(),
+            })
+        } else {
+            let project = scope_project(&scope);
+            let project_title = scope_title(domain, &scope);
+            let id = Uuid::new_v4();
+            let intent = Intent::Create {
+                task: id,
+                title: title.clone(),
+                notes,
+                scope,
+                provenance: ProvenanceOrigin::Capture,
+                thread,
+                assignee,
+                base,
+                due,
+                after: Vec::new(),
+                steps: Vec::new(),
             };
-            let changed = matches!(outcome, Ok(FlagAddResult::Created { .. }));
-            Ok((outcome, changed))
-        })
-        .map_err(AddError::Store)
-        .and_then(|outcome| outcome)
+            if let Err(error) = domain.apply_local(&current_actor(), intent) {
+                return Ok((Err(AddError::Store(error.to_string())), false));
+            }
+            domain.assign_numbers_for_persistence();
+            let number = domain
+                .get(id)
+                .and_then(|task| task.number)
+                .expect("new tasks receive a number while the store lock is held");
+            Ok(FlagAddResult::Created {
+                id,
+                number,
+                title,
+                project,
+                project_title,
+                assignee: domain.get(id).and_then(crate::domain::Task::assigned),
+            })
+        };
+        let changed = matches!(outcome, Ok(FlagAddResult::Created { .. }));
+        Ok((outcome, changed))
+    })
+    .map_err(AddError::Store)?;
+    let mut result = result?;
+    if let FlagAddResult::Created { id, number, .. } = &mut result {
+        replace_number(&numbers, *id, number)?;
+    }
+    Ok(result)
 }
 
 /// Create every valid item from a parsed JSON plan in one durable write.
@@ -292,108 +295,130 @@ pub fn run_plan(
     };
     let store = TaskStore::new(state_dir);
     let snapshot = snapshot_from_env();
-    store
-        .locked_transition_if_changed(|domain| {
-            let mut snapshot = snapshot.clone();
-            adopt_stored_identity(&mut snapshot, domain);
-            let (resolved, resolution_failures) =
-                resolve_plan_items(valid, domain, &snapshot, &profiles);
-            failed.extend(resolution_failures);
-            let mut created = Vec::with_capacity(resolved.len());
-            let mut existing = Vec::new();
-            for item in resolved {
-                if let TaskScope::Project { path } = &item.scope {
-                    if domain.is_project_archived(path) {
-                        failed.push(fail_item(
-                            item.i,
-                            Some(item.title),
-                            "project-archived",
-                            "project is archived: use --desk, -p, or tsk project unarchive",
-                        ));
-                        continue;
-                    }
-                }
-                if let Some(base) = item.base.as_deref() {
-                    if let Err(error) = crate::git_base::validate_task_base(&item.scope, base, true)
-                    {
-                        failed.push(fail_item(item.i, Some(item.title), "unknown-base", error));
-                        continue;
-                    }
-                }
-                let after = match domain.resolve_after(None, &item.after) {
-                    Ok(after) => after,
-                    Err(error) => {
-                        failed.push(fail_item(
-                            item.i,
-                            Some(item.title),
-                            "invalid-after",
-                            error.to_string(),
-                        ));
-                        continue;
-                    }
-                };
-                if let Some(task) = existing_task(
-                    domain,
-                    &item.title,
-                    &item.scope,
-                    item.thread.as_deref(),
-                    item.assignee.as_ref(),
-                    item.base.as_deref(),
-                    item.due.as_deref(),
-                ) {
-                    existing.push(Existing {
-                        i: item.i,
-                        id: task.id,
-                        number: task
-                            .number
-                            .expect("loaded tasks receive a number before CLI presentation"),
-                        title: item.title,
-                    });
+    let (mut result, numbers) = super::online::transition_numbered(&store, |domain| {
+        let mut snapshot = snapshot.clone();
+        adopt_stored_identity(&mut snapshot, domain);
+        let (resolved, resolution_failures) =
+            resolve_plan_items(valid, domain, &snapshot, &profiles);
+        failed.extend(resolution_failures);
+        let mut created = Vec::with_capacity(resolved.len());
+        let mut existing = Vec::new();
+        for item in resolved {
+            if let TaskScope::Project { path } = &item.scope {
+                if domain.is_project_archived(path) {
+                    failed.push(fail_item(
+                        item.i,
+                        Some(item.title),
+                        "project-archived",
+                        "project is archived: use --desk, -p, or tsk project unarchive",
+                    ));
                     continue;
                 }
-                let id = Uuid::new_v4();
-                let intent = Intent::Create {
-                    task: id,
-                    title: item.title.clone(),
-                    notes: item.notes,
-                    scope: item.scope,
-                    provenance: ProvenanceOrigin::Capture,
-                    thread: item.thread,
-                    assignee: item.assignee,
-                    base: item.base,
-                    due: item.due,
-                    after,
-                    steps: Vec::new(),
-                };
-                domain
-                    .apply_local(&current_actor(), intent)
-                    .expect("plan items are validated before domain creation");
-                domain.assign_numbers_for_persistence();
-                let number = domain
-                    .get(id)
-                    .and_then(|task| task.number)
-                    .expect("new tasks receive a number while the store lock is held");
-                created.push(Created {
+            }
+            if let Some(base) = item.base.as_deref() {
+                if let Err(error) = crate::git_base::validate_task_base(&item.scope, base, true) {
+                    failed.push(fail_item(item.i, Some(item.title), "unknown-base", error));
+                    continue;
+                }
+            }
+            let after = match domain.resolve_after(None, &item.after) {
+                Ok(after) => after,
+                Err(error) => {
+                    failed.push(fail_item(
+                        item.i,
+                        Some(item.title),
+                        "invalid-after",
+                        error.to_string(),
+                    ));
+                    continue;
+                }
+            };
+            if let Some(task) = existing_task(
+                domain,
+                &item.title,
+                &item.scope,
+                item.thread.as_deref(),
+                item.assignee.as_ref(),
+                item.base.as_deref(),
+                item.due.as_deref(),
+            ) {
+                existing.push(Existing {
                     i: item.i,
-                    id,
-                    number,
+                    id: task.id,
+                    number: task
+                        .number
+                        .expect("loaded tasks receive a number before CLI presentation"),
                     title: item.title,
                 });
+                continue;
             }
-            let changed = !created.is_empty();
-            // Resolution and archived-project refusals join parse failures inside the
-            // transaction, so restore item order before reporting.
-            failed.sort_by_key(|failure| failure.i);
-            Ok((
-                PlanResult {
-                    created,
-                    existing,
-                    failed,
-                },
-                changed,
-            ))
-        })
-        .map_err(AddError::Store)
+            let id = Uuid::new_v4();
+            let intent = Intent::Create {
+                task: id,
+                title: item.title.clone(),
+                notes: item.notes,
+                scope: item.scope,
+                provenance: ProvenanceOrigin::Capture,
+                thread: item.thread,
+                assignee: item.assignee,
+                base: item.base,
+                due: item.due,
+                after,
+                steps: Vec::new(),
+            };
+            domain
+                .apply_local(&current_actor(), intent)
+                .expect("plan items are validated before domain creation");
+            domain.assign_numbers_for_persistence();
+            let number = domain
+                .get(id)
+                .and_then(|task| task.number)
+                .expect("new tasks receive a number while the store lock is held");
+            created.push(Created {
+                i: item.i,
+                id,
+                number,
+                title: item.title,
+            });
+        }
+        let changed = !created.is_empty();
+        // Resolution and archived-project refusals join parse failures inside the
+        // transaction, so restore item order before reporting.
+        failed.sort_by_key(|failure| failure.i);
+        Ok((
+            PlanResult {
+                created,
+                existing,
+                failed,
+            },
+            changed,
+        ))
+    })
+    .map_err(AddError::Store)?;
+    for item in &mut result.created {
+        replace_number(&numbers, item.id, &mut item.number)?;
+    }
+    for item in &mut result.existing {
+        if let Some(&number) = numbers.as_ref().and_then(|numbers| numbers.get(&item.id)) {
+            item.number = number;
+        }
+    }
+    Ok(result)
+}
+
+fn replace_number(
+    numbers: &Option<super::online::Numbers>,
+    id: Uuid,
+    number: &mut u64,
+) -> Result<(), AddError> {
+    if let Some(numbers) = numbers {
+        *number = *numbers.get(&id).ok_or_else(|| {
+            AddError::Store(
+                "authority confirmed the write without a task number; check the board".into(),
+            )
+        })?;
+    }
+    Ok(())
 }
 
 fn resolve_plan_items(

@@ -195,6 +195,9 @@ pub fn run_backup(args: Vec<String>) -> CliOutput {
     if input.help {
         return presenter::backup_help();
     }
+    if let Some(refused) = super::local_only("backup", input.state_dir.as_deref()) {
+        return refused;
+    }
     let state_dir = input.state_dir.unwrap_or_else(default_state_dir);
     match input.action {
         BackupAction::Run { trigger } => {
@@ -634,6 +637,9 @@ pub fn run_restore<R: Read>(args: Vec<String>, stdin: &mut R, stdin_is_tty: bool
     };
     if help {
         return presenter::restore_help();
+    }
+    if let Some(refused) = super::local_only("restore", state_dir.as_deref()) {
+        return refused;
     }
     let mut all = false;
     let mut wanted = None;

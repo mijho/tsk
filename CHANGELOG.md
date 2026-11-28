@@ -16,6 +16,10 @@ first added in the same Unreleased section is not an entry: edit that entry inst
 
 - tsk updates your task file on its first save, and tsk 0.14 or older cannot open it afterwards. To go back, restore the `tsk.json.v7` copy beside it.
 
+### Added
+
+- Opt into a shared online workspace from the CLI with a private `sync.toml` file. Local mode stays the default.
+
 ### Changed
 
 - A released task whose status you change before its agent launches keeps that status if the launch fails, and the status row says `not launched` ([after](https://gettsk.sh/docs/board/#after)).

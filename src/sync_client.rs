@@ -53,6 +53,35 @@ impl std::fmt::Debug for Config {
 }
 
 impl Config {
+    pub(crate) fn project_snapshot(&self, snapshot: Snapshot) -> Result<DomainState, String> {
+        let reverse: BTreeMap<_, _> = self.projects.iter().map(|(path, id)| (*id, path)).collect();
+        snapshot.state.project_for_client(|key| {
+            let id = wire_project_id(key).ok_or("authority returned an invalid project UUID")?;
+            reverse
+                .get(&id)
+                .and_then(|path| path.to_str())
+                .map(str::to_owned)
+                .ok_or_else(|| format!("map project {id} in sync.toml before using this workspace"))
+        })
+    }
+
+    pub(crate) fn wire_op(&self, op: &mut Op) -> Result<(), String> {
+        op.map_projects(|path| {
+            let mut matches = self.projects.iter().filter(|(local, _)| {
+                local
+                    .to_str()
+                    .is_some_and(|local| crate::scope::paths_equivalent(local, path))
+            });
+            match (matches.next(), matches.next()) {
+                (Some((_, id)), None) => Ok(id.to_string()),
+                (None, _) => Err(format!("map project {path} in sync.toml before writing")),
+                _ => Err(format!(
+                    "project {path} matches multiple entries in sync.toml"
+                )),
+            }
+        })
+    }
+
     pub fn load(state_dir: &Path) -> io::Result<Option<Self>> {
         let file = match std::fs::File::open(state_dir.join(CONFIG_FILE)) {
             Ok(file) => file,
@@ -166,6 +195,12 @@ impl Config {
         value.set_sensitive(true);
         value
     }
+}
+
+pub(crate) fn wire_project_id(key: &str) -> Option<Uuid> {
+    Uuid::parse_str(key)
+        .ok()
+        .filter(|id| !id.is_nil() && id.to_string() == key)
 }
 
 fn valid_endpoint(uri: &Uri) -> bool {

@@ -216,16 +216,17 @@ fn run_as(
     by: &str,
 ) -> Result<ReplyResult, ReplyError> {
     let store = TaskStore::new(state_dir.unwrap_or_else(default_state_dir));
-    store
-        .locked_transition_if_changed(|state: &mut DomainState| {
+    crate::domain::acting_as(by, || {
+        super::online::transition(&store, |state: &mut DomainState| {
             let found = state
                 .tasks()
                 .iter()
                 .find(|task| target.matches(task))
                 .map(|task| (task.id, task.number, task.title.clone(), task.soft_deleted));
-            Ok(apply(state, found, text, by))
+            Ok(apply(state, found, text, &crate::domain::current_actor()))
         })
-        .map_err(ReplyError::Store)?
+    })
+    .map_err(ReplyError::Store)?
 }
 
 fn apply(

@@ -74,6 +74,21 @@ pub fn run(
     run_as(target, status, block, state_dir, &actor_from_env(), policy)
 }
 
+pub(super) fn run_online(
+    target: TaskAddress,
+    status: HumanStatus,
+    block: BlockFlags,
+    state_dir: Option<PathBuf>,
+    force: bool,
+) -> Result<StatusResult, StatusError> {
+    let policy = match (status, force) {
+        (HumanStatus::Started, true) => PrerequisitePolicy::Override,
+        (HumanStatus::Started, false) => PrerequisitePolicy::Check,
+        _ => PrerequisitePolicy::NotApplicable,
+    };
+    run_as(target, status, block, state_dir, &actor_from_env(), policy)
+}
+
 /// [`run`] by `actor`.
 fn run_as(
     target: TaskAddress,
@@ -92,8 +107,8 @@ fn run_as(
         Some(profiles.resolve_on(value, kind))
     });
     let store = TaskStore::new(state_dir);
-    store
-        .locked_transition_if_changed(|state: &mut DomainState| {
+    crate::domain::acting_as(actor, || {
+        super::online::transition(&store, |state: &mut DomainState| {
             let found = state
                 .tasks()
                 .iter()
@@ -112,11 +127,12 @@ fn run_as(
                 status,
                 &block,
                 on.clone(),
-                actor,
+                &crate::domain::current_actor(),
                 policy,
             ))
         })
-        .map_err(StatusError::Store)?
+    })
+    .map_err(StatusError::Store)?
 }
 
 /// `tsk status <task> done` through the real host: a done that releases waiting tasks starts

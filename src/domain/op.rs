@@ -49,6 +49,38 @@ impl Op {
             intent,
         }
     }
+
+    pub(crate) fn map_projects<E>(
+        &mut self,
+        mut map: impl FnMut(&str) -> Result<String, E>,
+    ) -> Result<(), E> {
+        fn visit<E>(
+            intent: &mut Intent,
+            map: &mut impl FnMut(&str) -> Result<String, E>,
+        ) -> Result<(), E> {
+            match intent {
+                Intent::Transaction { intents } => {
+                    for intent in intents {
+                        visit(intent, map)?;
+                    }
+                }
+                Intent::Create {
+                    scope: TaskScope::Project { path },
+                    ..
+                }
+                | Intent::SetProjectTitle { project: path, .. }
+                | Intent::SetProjectArchived { project: path, .. } => *path = map(path)?,
+                Intent::EditTask { patch, .. } => {
+                    if let Some(TaskScope::Project { path }) = &mut patch.scope {
+                        *path = map(path)?;
+                    }
+                }
+                _ => {}
+            }
+            Ok(())
+        }
+        visit(&mut self.intent, &mut map)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

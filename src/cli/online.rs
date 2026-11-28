@@ -1,0 +1,179 @@
+//! Online CLI save boundary. A configured workspace never writes a local replica in phase 1.
+
+use std::{collections::BTreeMap, path::Path};
+
+use uuid::Uuid;
+
+use crate::{
+    domain::{acting_as, record_ops, DomainState, Intent, Op},
+    store::TaskStore,
+    sync_client::{Client, Config, OpResult},
+};
+
+pub(super) type Numbers = BTreeMap<Uuid, u64>;
+
+pub(super) fn configured(dir: &Path) -> Result<bool, String> {
+    config(dir).map(|config| config.is_some())
+}
+
+fn config(dir: &Path) -> Result<Option<Config>, String> {
+    Config::load(dir).map_err(|error| format!("sync configuration: {error}"))
+}
+
+pub(super) fn load(store: &TaskStore) -> Result<DomainState, String> {
+    match config(store.path())? {
+        Some(config) => snapshot(&config, &Client::new(&config)),
+        None => store.load().map_err(|error| error.to_string()),
+    }
+}
+
+fn snapshot(config: &Config, client: &Client) -> Result<DomainState, String> {
+    config.project_snapshot(client.snapshot().map_err(|error| error.to_string())?)
+}
+
+pub(super) fn transition<T>(
+    store: &TaskStore,
+    work: impl FnOnce(&mut DomainState) -> Result<(T, bool), String>,
+) -> Result<T, String> {
+    transition_numbered(store, work).map(|(result, _)| result)
+}
+
+pub(super) fn transition_numbered<T>(
+    store: &TaskStore,
+    work: impl FnOnce(&mut DomainState) -> Result<(T, bool), String>,
+) -> Result<(T, Option<Numbers>), String> {
+    let Some(config) = config(store.path())? else {
+        return store
+            .locked_transition_if_changed(work)
+            .map(|result| (result, None));
+    };
+    let client = Client::new(&config);
+    let mut state = snapshot(&config, &client)?;
+    let (result, ops) = acting_as(&config.actor, || record_ops(|| work(&mut state)));
+    let (result, changed) = result?;
+    if !changed {
+        return Ok((result, Some(Numbers::new())));
+    }
+    let mut op = match ops.len() {
+        0 => return Err("an online change did not produce an operation".into()),
+        1 => ops.into_iter().next().expect("one op"),
+        // Plans can create several tasks. Use one authority operation so refusal doesn't
+        // leave a partially confirmed save. These are local creates with explicit IDs.
+        _ => Op::local(
+            &config.actor,
+            Intent::Transaction {
+                intents: ops.into_iter().map(|op| op.intent).collect(),
+            },
+        ),
+    };
+    config.wire_op(&mut op)?;
+    let mut results = client.push(&[op]).map_err(|error| {
+        format!("{error}; the write may have landed, check the board before trying again")
+    })?;
+    match results
+        .pop()
+        .expect("transport verifies that one result matches our op")
+    {
+        OpResult::Accepted { numbers, .. } => Ok((result, Some(numbers))),
+        OpResult::Rejected { reason, .. } => {
+            Err(format!("authority refused the operation: {reason}"))
+        }
+    }
+}
+
+#[cfg(all(test, feature = "sync-server", unix))]
+mod tests {
+    use std::{fs, io::Write};
+
+    use super::*;
+    use crate::sync::{authority::Authority, db, server::SyncServer, tokens};
+
+    #[test]
+    fn two_cli_clients_share_authority_numbers_and_remap_project_paths() {
+        let mut db = rusqlite::Connection::open_in_memory().unwrap();
+        db::migrate(&mut db).unwrap();
+        let writer = tokens::add(&db, "alice", tokens::Scope::Write).unwrap();
+        let reader = tokens::add(&db, "bob", tokens::Scope::Read).unwrap();
+        let mut server =
+            SyncServer::bind("127.0.0.1:0".parse().unwrap(), Authority::load(db).unwrap()).unwrap();
+        let address = server.local_addr();
+        let serve = std::thread::spawn(move || {
+            for _ in 0..5 {
+                server.serve_one().unwrap();
+            }
+        });
+
+        let temp = std::env::temp_dir().join(format!("tsk-online-{}", Uuid::new_v4()));
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(temp.clone());
+        let clients = [("alice", writer), ("bob", reader)].map(|(actor, token)| {
+            let dir = temp.join(actor);
+            let project = dir.join("my-project");
+            fs::create_dir_all(&project).unwrap();
+            let mut file =
+                crate::fsperm::create_private_file(&dir.join(crate::sync_client::CONFIG_FILE))
+                    .unwrap();
+            writeln!(
+                file,
+                r#"
+[sync]
+endpoint = "http://{address}"
+workspace = "53884d0a-0e6d-46af-ba3d-b9c38207adf8"
+actor = "{actor}"
+token = "{token}"
+
+[projects]
+"{}" = "8c7c397d-54b5-4c82-869f-49d87d121cd7"
+"#,
+                project.display()
+            )
+            .unwrap();
+            (dir, project)
+        });
+        let [(alice, alice_project), (bob, bob_project)] = clients;
+        let run = |dir: &Path, args: &[&str]| {
+            let mut argv = vec!["tsk".to_owned()];
+            argv.extend(args.iter().map(ToString::to_string));
+            argv.push(format!("--state-dir={}", dir.display()));
+            crate::cli::run_with(argv, std::io::empty(), false)
+        };
+        let added = run(
+            &alice,
+            &[
+                "add",
+                "--title",
+                "shared task",
+                "-p",
+                alice_project.to_str().unwrap(),
+                "--json",
+            ],
+        );
+        assert_eq!(added.code, 0, "{added:?}");
+        let added: serde_json::Value = serde_json::from_str(&added.stdout).unwrap();
+        assert_eq!(added["number"], 1);
+
+        let started = run(&alice, &["status", "T1", "started"]);
+        assert_eq!(started.code, 0, "{started:?}");
+        let listed = run(&bob, &["list", "T1", "--json"]);
+        assert_eq!(listed.code, 0, "{listed:?}");
+        let listed: serde_json::Value = serde_json::from_str(&listed.stdout).unwrap();
+        assert_eq!(listed[0]["number"], 1);
+        assert_eq!(listed[0]["project"], bob_project.to_str().unwrap());
+        assert_eq!(listed[0]["status"], "started");
+        assert_eq!(listed[0]["activity"][0]["by"], "alice");
+        assert!(!alice.join("tsk.json").exists());
+        assert!(!bob.join("tsk.json").exists());
+
+        let refused = run(&bob, &["reply", "T1", "should not launch", "--send"]);
+        assert_eq!(refused.code, 1, "{refused:?}");
+        assert!(refused
+            .stderr
+            .contains("not available in an online workspace"));
+        serve.join().unwrap();
+    }
+}

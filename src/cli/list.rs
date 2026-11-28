@@ -417,9 +417,7 @@ fn parse_sort(value: &str) -> Result<SortBy, String> {
 /// Load tasks in the requested scope and view, ordered by their displayed status groups.
 pub fn run(input: ListInput) -> Result<ListResult, ListError> {
     let store = TaskStore::new(input.state_dir.unwrap_or_else(default_state_dir));
-    let domain = store
-        .load()
-        .map_err(|error| ListError::Store(error.to_string()))?;
+    let domain = super::online::load(&store).map_err(ListError::Store)?;
     if let Some(task_address) = input.task {
         // Single-task listing ignores cwd and filters, and includes complete readable detail.
         let task = domain
