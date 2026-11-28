@@ -54,6 +54,8 @@ mod setup_herdr;
 mod setup_rex;
 mod setup_safety;
 mod store_persist;
+#[cfg(all(unix, feature = "sync-server"))]
+mod sync_outbox;
 mod trash_store;
 mod v1_keymap_guard;
 mod wide_task_split;
