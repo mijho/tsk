@@ -1,5 +1,7 @@
 //! Configuration and transport for the opt-in online workspace.
 
+pub(crate) mod outbox;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
@@ -431,7 +433,7 @@ mod tests {
     };
     const OTHER: &str = if cfg!(windows) { "C:/other" } else { "/other" };
 
-    fn valid() -> String {
+    pub(super) fn valid() -> String {
         format!(
             r#"
 [sync]

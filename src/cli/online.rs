@@ -7,7 +7,7 @@ use uuid::Uuid;
 use crate::{
     domain::{acting_as, record_ops, DomainState, Intent, Op},
     store::TaskStore,
-    sync_client::{Client, Config, OpResult},
+    sync_client::{outbox::Outbox, Client, ClientError, Config, OpResult},
 };
 
 pub(super) type Numbers = BTreeMap<Uuid, u64>;
@@ -25,7 +25,12 @@ pub(super) fn load(
     include_trash: bool,
 ) -> Result<(DomainState, Vec<crate::store::TrashLine>), String> {
     match config(store.path())? {
-        Some(config) => Ok((snapshot(&config, &Client::new(&config))?, Vec::new())),
+        Some(config) => {
+            let client = Client::new(&config);
+            let mut outbox = open_outbox(store.path(), &config)?;
+            flush(&client, &mut outbox)?;
+            Ok((snapshot(&config, &client)?, Vec::new()))
+        }
         None => {
             let domain = store.load().map_err(|error| error.to_string())?;
             let trash = if include_trash {
@@ -40,6 +45,39 @@ pub(super) fn load(
 
 fn snapshot(config: &Config, client: &Client) -> Result<DomainState, String> {
     config.project_snapshot(client.snapshot().map_err(|error| error.to_string())?)
+}
+
+fn open_outbox(dir: &Path, config: &Config) -> Result<Outbox, String> {
+    Outbox::open(dir, config).map_err(|error| format!("sync outbox: {error}"))
+}
+
+fn flush(client: &Client, outbox: &mut Outbox) -> Result<Numbers, String> {
+    let mut assigned = Numbers::new();
+    while let Some(op) = outbox.first() {
+        let id = op.id;
+        let outcome = match client.push(std::slice::from_ref(op)) {
+            Ok(mut results) => results.pop().expect("transport verified one result"),
+            Err(ClientError::Http(403)) => OpResult::Rejected {
+                op_id: id,
+                reason: "the token cannot write".into(),
+            },
+            Err(error) => {
+                return Err(format!(
+                    "{error}; operation {id} is queued and will be retried on the next command"
+                ))
+            }
+        };
+        outbox
+            .acknowledge(id)
+            .map_err(|error| format!("sync outbox: {error}"))?;
+        match outcome {
+            OpResult::Accepted { numbers, .. } => assigned.extend(numbers),
+            OpResult::Rejected { reason, .. } => {
+                return Err(format!("authority refused operation {id}: {reason}"));
+            }
+        }
+    }
+    Ok(assigned)
 }
 
 pub(super) fn transition<T>(
@@ -59,6 +97,8 @@ pub(super) fn transition_numbered<T>(
             .map(|result| (result, None));
     };
     let client = Client::new(&config);
+    let mut outbox = open_outbox(store.path(), &config)?;
+    flush(&client, &mut outbox)?;
     let mut state = snapshot(&config, &client)?;
     let (result, ops) = acting_as(&config.actor, || record_ops(|| work(&mut state)));
     let (result, changed) = result?;
@@ -78,18 +118,11 @@ pub(super) fn transition_numbered<T>(
         ),
     };
     config.wire_op(&mut op)?;
-    let mut results = client.push(&[op]).map_err(|error| {
-        format!("{error}; the write may have landed, check the board before trying again")
-    })?;
-    match results
-        .pop()
-        .expect("transport verifies that one result matches our op")
-    {
-        OpResult::Accepted { numbers, .. } => Ok((result, Some(numbers))),
-        OpResult::Rejected { reason, .. } => {
-            Err(format!("authority refused the operation: {reason}"))
-        }
-    }
+    outbox
+        .enqueue(op)
+        .map_err(|error| format!("sync outbox: {error}"))?;
+    let numbers = flush(&client, &mut outbox)?;
+    Ok((result, Some(numbers)))
 }
 
 #[cfg(all(test, feature = "sync-server", unix))]

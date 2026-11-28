@@ -18,7 +18,7 @@ first added in the same Unreleased section is not an entry: edit that entry inst
 
 ### Added
 
-- Opt into a shared online workspace from the CLI with a private `sync.toml` file. Local mode stays the default.
+- Opt into a shared workspace from the CLI with private `sync.toml` settings. A durable outbox retries unconfirmed writes. Local mode stays the default.
 
 ### Changed
 

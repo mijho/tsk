@@ -28,6 +28,7 @@ Where tsk keeps your tasks and settings, how to configure it, and how to back it
 | `tsk.json.pre-restore-<time>` | The store a [restore](#restore) replaced; the newest five are kept |
 | `config.toml` | Your [settings](#configuration) |
 | `sync.toml` | Optional [online workspace](#online-workspace) settings and bearer token |
+| `sync-outbox.json` | Online workspace operations waiting for server confirmation |
 | `trash.jsonl` | [Deleted tasks](#deleted-tasks) |
 | `delivery.json` | Which [starter tasks](#starter-tasks) and release notes this directory has received |
 | `backup-status.json` | Each backup target's last success, last attempt, and last error |
@@ -63,7 +64,7 @@ token = "replace-with-your-token"
 - Use the same project UUID on each host, with that host's absolute path. Map every project used by the workspace. Only project UUIDs, not these paths, are sent to the server.
 - Use the actor your token was issued for. Online, `you` and `me` refer to the maintainer, not the local `[board] me` name.
 - Online mode is CLI-only. Status changes do not launch agents or automatically start tasks released by completion. Dispatch, reply delivery, backup, and restore from local trash are unavailable.
-- If a write loses its connection, check the board with `tsk list` before repeating it. The server may have received it.
+- If a write loses its connection after it is queued, run `tsk list` to retry it and check the result. Do not repeat the original command.
 
 Keep `sync.toml` private and out of version control. To use local mode, select a state directory without it.
 
