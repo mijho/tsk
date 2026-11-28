@@ -2,6 +2,7 @@
 
 use std::{
     fs,
+    io::Write,
     os::unix::fs::PermissionsExt,
     path::PathBuf,
     process::{Child, Command, Stdio},
@@ -75,6 +76,15 @@ fn operation(request: &mut Request) -> Op {
 
 #[test]
 fn killing_a_client_after_commit_retries_the_same_envelope_once() {
+    recover_after_interruption(true);
+}
+
+#[test]
+fn lost_push_response_does_not_prevent_pull_or_duplicate_replay() {
+    recover_after_interruption(false);
+}
+
+fn recover_after_interruption(reply_to_retry: bool) {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let temp = Temp(std::env::temp_dir().join(format!(
         "tsk-kill-push-{}-{}-{}",
@@ -133,15 +143,23 @@ fn killing_a_client_after_commit_retries_the_same_envelope_once() {
     assert_eq!(retry, initial);
     let replayed = authority.submit("alice", &[retry]).unwrap();
     assert_eq!(replayed, result);
-    resent
-        .respond(Response::from_string(
-            serde_json::json!({ "results": replayed }).to_string(),
-        ))
-        .unwrap();
+    if reply_to_retry {
+        resent
+            .respond(Response::from_string(
+                serde_json::json!({ "results": replayed }).to_string(),
+            ))
+            .unwrap();
+    } else {
+        let mut writer = resent.into_writer();
+        writer.write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\ninvalid-chunk\r\n").unwrap();
+        writer.flush().unwrap();
+    }
     let ops = authority.ops_after(0, 2).unwrap();
     ops_page(&server, 0, &ops[..1], Some(1));
     ops_page(&server, 1, &ops[1..], None);
-    ops_page(&server, 2, &[], None);
+    if reply_to_retry {
+        ops_page(&server, 2, &[], None);
+    }
     assert!(second.0.wait().unwrap().success());
     let rows: serde_json::Value = serde_json::from_reader(second.0.stdout.take().unwrap()).unwrap();
     let rows = rows.as_array().unwrap();

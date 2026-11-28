@@ -328,11 +328,16 @@ impl Client {
         Ok(snapshot)
     }
 
-    pub fn pull(&self, cached: Option<&Snapshot>) -> Result<Snapshot, ClientError> {
+    pub(crate) fn pull(
+        &self,
+        cached: Option<&Snapshot>,
+        pending: Option<&Op>,
+    ) -> Result<(Snapshot, Option<i64>), ClientError> {
         let Some(cached) = cached else {
-            return self.snapshot();
+            return self.snapshot().map(|snapshot| (snapshot, None));
         };
         let mut snapshot = cached.clone();
+        let mut confirmed = None;
         loop {
             const LIMIT: usize = 8;
             let response = self
@@ -354,10 +359,13 @@ impl Client {
                     return Err(ClientError::InvalidResponse);
                 }
                 apply_confirmed(&mut snapshot.state, &row.op).map_err(ClientError::Replay)?;
+                if pending == Some(&row.op) {
+                    confirmed = Some(row.seq);
+                }
                 snapshot.seq = row.seq;
             }
             if page.next.is_none() {
-                return Ok(snapshot);
+                return Ok((snapshot, confirmed));
             }
         }
     }

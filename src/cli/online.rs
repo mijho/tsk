@@ -43,12 +43,19 @@ pub(super) fn load(
 }
 
 fn refresh(config: &Config, client: &Client, outbox: &mut Outbox) -> Result<DomainState, String> {
-    if flush(client, outbox)?.is_some() {
-        match client.pull(outbox.confirmed()) {
-            Ok(snapshot) => outbox.confirm(snapshot).map_err(outbox_error)?,
-            Err(ClientError::Transport) => {}
-            Err(error) => return Err(error.to_string()),
+    flush(client, outbox)?;
+    // A write can lose its response even when reads still succeed. Reconcile an
+    // exact log match before replaying the remaining queue over the new base.
+    match client.pull(outbox.confirmed(), outbox.first()) {
+        Ok((snapshot, Some(_))) => {
+            let id = outbox.first().expect("pull matched the head").id;
+            outbox
+                .acknowledge(id, Some(snapshot))
+                .map_err(outbox_error)?;
         }
+        Ok((snapshot, None)) => outbox.confirm(snapshot).map_err(outbox_error)?,
+        Err(ClientError::Transport) => {}
+        Err(error) => return Err(error.to_string()),
     }
     outbox.projection(config)
 }
@@ -81,14 +88,14 @@ fn flush(client: &Client, outbox: &mut Outbox) -> Result<Option<Numbers>, String
         };
         match outcome {
             OpResult::Accepted { seq, numbers, .. } => {
-                let snapshot = match client.pull(outbox.confirmed()) {
-                    Ok(snapshot) => snapshot,
+                let (snapshot, observed) = match client.pull(outbox.confirmed(), Some(op)) {
+                    Ok(pull) => pull,
                     Err(ClientError::Transport) => return Ok(None),
                     Err(error) => return Err(format!("{error}; operation {id} is still queued")),
                 };
-                if snapshot.seq < seq {
+                if observed != Some(seq) {
                     return Err(format!(
-                        "authority returned a snapshot before operation {id}"
+                        "authority log did not confirm operation {id} at sequence {seq}"
                     ));
                 }
                 outbox
