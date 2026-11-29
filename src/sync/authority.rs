@@ -746,7 +746,58 @@ mod tests {
         );
     }
 
-    /// Undo and dispatch need their own server rules first: they are refused, never logged.
+    #[test]
+    fn undo_only_reverses_the_callers_action_and_replays_after_restart() {
+        let db = TempDb::new();
+        let mut authority = db.authority();
+        let (alice, bob) = (Uuid::new_v4(), Uuid::new_v4());
+        authority
+            .submit("you", &[create(alice, "Alice"), create(bob, "Bob")])
+            .unwrap();
+        let base = authority.state().clone();
+        for (actor, task) in [("alice", alice), ("bob", bob)] {
+            let done = Op::local(
+                actor,
+                Intent::SetStatus {
+                    task,
+                    from: HumanStatus::Open,
+                    to: HumanStatus::Done,
+                    prerequisite_policy: PrerequisitePolicy::NotApplicable,
+                    undo: true,
+                },
+            );
+            assert!(matches!(
+                authority.submit(actor, &[done]).unwrap()[0],
+                OpResult::Accepted { .. }
+            ));
+        }
+        drop(authority);
+        let mut authority = db.authority();
+        let undo = Op::local("alice", Intent::Undo);
+        let first = authority
+            .submit("alice", std::slice::from_ref(&undo))
+            .unwrap();
+        assert!(matches!(first[0], OpResult::Accepted { .. }), "{first:?}");
+        assert_eq!(authority.submit("alice", &[undo]).unwrap(), first);
+        assert_eq!(
+            authority.state().get(alice).unwrap().status,
+            HumanStatus::Open
+        );
+        assert_eq!(
+            authority.state().get(bob).unwrap().status,
+            HumanStatus::Done
+        );
+        let mut replayed = base;
+        for row in authority.ops_after(2, 10).unwrap() {
+            row.replay(&mut replayed).unwrap();
+        }
+        assert_eq!(
+            serde_json::to_value(&replayed).unwrap(),
+            serde_json::to_value(authority.state()).unwrap()
+        );
+    }
+
+    /// Unsupported actions are refused, never logged.
     #[test]
     fn undo_and_dispatch_are_refused_until_their_server_rules_land() {
         let db = TempDb::new();
