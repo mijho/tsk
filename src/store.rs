@@ -73,6 +73,7 @@ const MIGRATIONS: &[MigrationStep] = &[
     through_retired,
     through_retired,
     migrate_v19_to_v20,
+    migrate_v20_to_v21,
 ];
 
 /// Format versions unreleased dev builds stamped on their stores. They are refused like a
@@ -86,6 +87,11 @@ fn through_retired(document: serde_json::Value) -> Result<serde_json::Value, Sto
 
 /// v20 adds shared history events; older tasks and trash already parse unchanged.
 fn migrate_v19_to_v20(document: serde_json::Value) -> Result<serde_json::Value, StoreError> {
+    Ok(document)
+}
+
+/// Local dispatch records stay local; the shared ownership map starts empty.
+fn migrate_v20_to_v21(document: serde_json::Value) -> Result<serde_json::Value, StoreError> {
     Ok(document)
 }
 

@@ -661,7 +661,7 @@ fn base_detail(base: &Option<String>) -> Option<EventDetail> {
 }
 
 /// Document version written by this binary.
-pub const STORE_FORMAT_VERSION: u32 = 20;
+pub const STORE_FORMAT_VERSION: u32 = 21;
 
 /// Hex digits of the id a provisional `T~` label shows.
 pub const PROVISIONAL_DIGITS: usize = 8;
@@ -794,6 +794,9 @@ pub struct DomainState {
     #[serde(default = "default_next_notice_number")]
     pub next_notice_number: u64,
     pub(super) tasks: Vec<Task>,
+    /// Machine and actor that own each shared dispatch record.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    shared_dispatches: BTreeMap<Uuid, (Uuid, String)>,
     /// Per-project records keyed by scope path. Always serialized: an empty map
     /// writes `"projects": {}` so the v2 wire shape is pinned.
     #[serde(default)]
@@ -842,6 +845,7 @@ impl DomainState {
             next_task_number: 1,
             next_notice_number: 1,
             tasks: Vec::new(),
+            shared_dispatches: BTreeMap::new(),
             projects: BTreeMap::new(),
             project_intents: BTreeMap::new(),
             hidden_assignees: BTreeSet::new(),
@@ -891,24 +895,69 @@ impl DomainState {
         &self.projects
     }
 
-    /// Remap a wire snapshot's project keys for this host's CLI. Remote undo is not
-    /// available; the authority's undo records do not belong in this working copy.
+    /// Remap a wire snapshot's project keys and retain only this host's dispatches.
+    /// The authority's undo records do not belong in this working copy.
     pub(crate) fn project_for_client<E>(
         mut self,
+        host: Option<Uuid>,
+        actor: &str,
         mut map: impl FnMut(&str) -> Result<String, E>,
     ) -> Result<Self, E> {
         self.undo_stack.clear();
         for task in &mut self.tasks {
+            if !self
+                .shared_dispatches
+                .get(&task.id)
+                .is_some_and(|(machine, owner)| Some(*machine) == host && owner == actor)
+            {
+                task.dispatch = None;
+            }
             if let TaskScope::Project { path } = &mut task.scope {
                 *path = map(path)?;
             }
         }
+        self.shared_dispatches.clear();
         self.projects = self
             .projects
             .into_iter()
             .map(|(key, record)| Ok((map(&key)?, record)))
             .collect::<Result<_, E>>()?;
         Ok(self)
+    }
+
+    pub(super) fn record_shared_dispatch(
+        &mut self,
+        task: Uuid,
+        host: Uuid,
+        actor: &str,
+        expected_revision: Uuid,
+        record: Dispatch,
+    ) -> Result<(), DomainError> {
+        let target = self.get(task).ok_or(DomainError::UnknownId(task))?;
+        if target.soft_deleted {
+            return Err(DomainError::SoftDeleted(task));
+        }
+        if target.revision != expected_revision {
+            return Err(DomainError::Refused("stale-dispatch: task changed".into()));
+        }
+        let caller = (host, actor.to_owned());
+        if host.is_nil() {
+            return Err(DomainError::Refused(
+                "invalid-host: expected a non-nil host UUID".into(),
+            ));
+        }
+        if self
+            .shared_dispatches
+            .get(&task)
+            .is_some_and(|owner| *owner != caller)
+        {
+            return Err(DomainError::Refused(
+                "other-host: dispatch belongs to another host or actor".into(),
+            ));
+        }
+        self.record_dispatch_with_status(task, record, false)?;
+        self.shared_dispatches.insert(task, caller);
+        Ok(())
     }
 
     /// Whether the project record for `path` carries the archived flag.

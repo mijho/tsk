@@ -184,6 +184,12 @@ pub enum Intent {
     Dispatch {
         change: Box<DispatchIntent>,
     },
+    RecordSharedDispatch {
+        task: Uuid,
+        machine: Uuid,
+        expected_revision: Uuid,
+        record: Box<super::Dispatch>,
+    },
     Undo,
 }
 
@@ -594,6 +600,21 @@ impl DomainState {
             Intent::HideAssignee { name } => self.hide_assignee(name),
             Intent::Round { change } => change.apply(self, actor)?,
             Intent::Dispatch { change } => return change.apply(self),
+            Intent::RecordSharedDispatch {
+                task,
+                machine,
+                expected_revision,
+                record,
+            } => {
+                self.record_shared_dispatch(
+                    *task,
+                    *machine,
+                    actor,
+                    *expected_revision,
+                    *record.clone(),
+                )?;
+                true
+            }
             Intent::Undo => {
                 let changed = self.last_undo().is_some();
                 self.undo()?;

@@ -15,10 +15,10 @@ use uuid::Uuid;
 use crate::domain::{DomainState, Intent, Op, UndoEntry, OWNER};
 
 /// The protocol version this server speaks.
-pub const PROTOCOL_VERSION: u32 = 4;
+pub const PROTOCOL_VERSION: u32 = 5;
 
 /// The oldest client protocol this server still answers.
-pub const MIN_PROTOCOL_VERSION: u32 = 4;
+pub const MIN_PROTOCOL_VERSION: u32 = 5;
 
 /// The request header that names the client's protocol version.
 pub const PROTOCOL_HEADER: &str = "X-Tsk-Protocol";
@@ -44,6 +44,7 @@ pub struct Config {
     pub endpoint: Uri,
     pub workspace: Uuid,
     pub actor: String,
+    pub host_id: Option<Uuid>,
     token: String,
     pub projects: BTreeMap<PathBuf, Uuid>,
 }
@@ -57,17 +58,27 @@ impl std::fmt::Debug for Config {
 impl Config {
     pub(crate) fn project_snapshot(&self, snapshot: Snapshot) -> Result<DomainState, String> {
         let reverse: BTreeMap<_, _> = self.projects.iter().map(|(path, id)| (*id, path)).collect();
-        snapshot.state.project_for_client(|key| {
-            let id = wire_project_id(key).ok_or("authority returned an invalid project UUID")?;
-            reverse
-                .get(&id)
-                .and_then(|path| path.to_str())
-                .map(str::to_owned)
-                .ok_or_else(|| format!("map project {id} in sync.toml before using this workspace"))
-        })
+        snapshot
+            .state
+            .project_for_client(self.host_id, &self.actor, |key| {
+                let id =
+                    wire_project_id(key).ok_or("authority returned an invalid project UUID")?;
+                reverse
+                    .get(&id)
+                    .and_then(|path| path.to_str())
+                    .map(str::to_owned)
+                    .ok_or_else(|| {
+                        format!("map project {id} in sync.toml before using this workspace")
+                    })
+            })
     }
 
     pub(crate) fn wire_op(&self, op: &mut Op) -> Result<(), String> {
+        if let Intent::RecordSharedDispatch { machine, .. } = &mut op.intent {
+            *machine = self
+                .host_id
+                .ok_or("set [sync] host_id before recording a dispatch")?;
+        }
         op.map_projects(|path| {
             let mut matches = self.projects.iter().filter(|(local, _)| {
                 local
@@ -124,13 +135,24 @@ impl Config {
             .get("sync")
             .and_then(Item::as_table_like)
             .ok_or("sync.toml needs [sync]")?;
-        if sync
-            .iter()
-            .any(|(key, _)| !matches!(key, "endpoint" | "workspace" | "actor" | "token"))
-        {
+        if sync.iter().any(|(key, _)| {
+            !matches!(
+                key,
+                "endpoint" | "workspace" | "actor" | "token" | "host_id"
+            )
+        }) {
             return Err("unknown key in [sync]");
         }
         let string = |key| sync.get(key).and_then(Item::as_str);
+        let host_id = sync
+            .get("host_id")
+            .map(|item| {
+                item.as_str()
+                    .and_then(|value| Uuid::parse_str(value).ok())
+                    .filter(|id| !id.is_nil())
+                    .ok_or("[sync] host_id must be a non-nil UUID")
+            })
+            .transpose()?;
         let endpoint = string("endpoint")
             .filter(|value| !value.contains('#'))
             .and_then(|value| value.parse::<Uri>().ok())
@@ -184,6 +206,7 @@ impl Config {
             endpoint,
             workspace,
             actor: actor.into(),
+            host_id,
             token: token.into(),
             projects,
         })

@@ -70,7 +70,7 @@ call. One op is one undo-entry boundary; a bulk verb is one `Batch` op.
 | Done → release | Server starts eligible ready tasks in the same commit as the done op. Each log row carries the decided releases (`task` UUID and `after` prerequisite number). Offline replay does not decide releases. No host launch. |
 | Delete / restore | Tombstone; restore is an op. |
 | Undo | The authority compensates the requesting actor's latest reversible op. It refuses stale inverses without consuming them. Clients replay the logged inverse, not a shared undo stack. The online board's `ctrl+u` integration lands with T25. |
-| Dispatch record | Host-tagged. Never interpreted on another host. |
+| Dispatch record | Tagged with the submitting actor and its configured host UUID. Another host's client projection drops the record. Snapshots and the accepted log still contain it. |
 
 ## Claims
 
@@ -87,8 +87,10 @@ claim is refused. A stale claim is flagged, never auto-released (human status is
 - SQLite (`rusqlite`, bundled). Tables: `ops(seq, op_id UNIQUE, actor, at, body, numbers, releases)`,
   `rejections(op_id, actor, body, reason)`, `projection(seq, state)` (the authority's
   `DomainState`), `counters`, `tokens(hash, actor, scope)`, `meta(protocol_version)`.
-- `Undo` must be a standalone op; nested undo is refused. `Dispatch` is refused
-  `not-on-server`, alone or nested, until host-tagged dispatch (T22).
+- `Undo` and `RecordSharedDispatch` must be standalone ops. Local `Dispatch` intents
+  are refused, alone or nested. A shared record requires the current task revision.
+  Only the same actor and host can replace it. Recording does not launch or clean
+  anything or change task status. Neither the CLI nor the board submits dispatches yet.
 - Endpoints: `POST /ops`, `GET /snapshot`, `GET /ops?after=N`, `GET /events` (SSE),
   `GET /` (PWA). Bearer token per actor; actor lands in every history event.
 - Tokens: `tsk-sync token add <config> <actor> [--read]` prints one once; the database
@@ -113,6 +115,8 @@ claim is refused. A stale claim is flagged, never auto-released (human status is
 - Protocol 4 adds `compensation` to each log row. Normal rows carry `null`; undo rows
   carry the authority's guarded inverse. Mutations accepted before this upgrade do
   not gain undo history.
+- Protocol 5 adds host-tagged dispatch records. Clients refresh their cached snapshot
+  and keep their previous cursor floor and pending writes, as with protocol 2.
 - Runs under systemd on the VM. Buffered ingress keeps partial uploads and slow
   readers away from the authority worker. Exe.dev fronts HTTPS; CLI clients can
   use an SSH tunnel. See `deploy/tsk-sync/README.md` for installation, the

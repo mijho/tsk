@@ -65,6 +65,7 @@ token = "replace-with-your-token"
 - Use the actor your token was issued for. Online, `you` and `me` refer to the maintainer, not the local `[board] me` name.
 - Online mode is CLI-only. When the server confirms a completion, it starts ready tasks whose final prerequisite is done. Status changes do not launch agents. Dispatch, reply delivery, backup, and restore from local trash are unavailable.
 - The shared server accepts undo requests only for the signed-in actor's own reversible actions. It refuses to reverse a task that has changed since. The online CLI does not expose an undo command.
+- The optional `[sync] host_id` is a UUID unique to this machine. Do not copy it to another machine. The CLI ignores shared dispatch records unless their actor and host match. This is a display filter, not a privacy boundary.
 - If a write loses its connection after it is queued, run `tsk list` to retry it and check the result. Do not repeat the original command.
 - After the first successful connection, the CLI can use its cached snapshot offline. Edits to existing tasks appear locally.
 - A task added offline has no number yet. It shows as `T~` and the first eight hex digits of its UUID, such as `T~1a2b3c4d`, until the server confirms it and gives it a number. The task keeps its UUID.

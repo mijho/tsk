@@ -36,7 +36,7 @@ impl Authority {
         };
         let mut authority = Self { db, state, seq };
         match authority.state.format_version() {
-            19 => authority.rebuild_projection()?,
+            19 | 20 => authority.rebuild_projection()?,
             STORE_FORMAT_VERSION => {}
             version => {
                 return Err(DbError::Corrupt(format!(
@@ -48,7 +48,7 @@ impl Authority {
         Ok(authority)
     }
 
-    /// Rebuild v19 history from the unchanged authority log before serving v2.
+    /// Rebuild older projections from the accepted log before serving the current format.
     fn rebuild_projection(&mut self) -> Result<(), DbError> {
         let mut state = DomainState::new();
         let mut cursor = 0;
@@ -275,9 +275,12 @@ fn accept(state: &mut DomainState, op: &Op) -> Result<Vec<Release>, String> {
     Ok(releases)
 }
 
-/// Ops the server does not take yet, and why: their server rules come with later tasks.
+/// Refuse host-only actions and require shared dispatch records to be standalone.
 fn server_refusal(op: &Op) -> Option<&'static str> {
-    refusal(&op.intent)
+    match &op.intent {
+        Intent::RecordSharedDispatch { .. } => None,
+        intent => refusal(intent),
+    }
 }
 
 /// [`server_refusal`] for one intent, looking inside a transaction's intents too.
@@ -285,9 +288,12 @@ fn refusal(intent: &Intent) -> Option<&'static str> {
     match intent {
         Intent::Transaction { intents } => intents.iter().find_map(refusal),
         Intent::Undo => Some("not-on-server: undo must be its own operation"),
-        Intent::Dispatch { .. } => Some(
-            "not-on-server: dispatch records are host-tagged and land with their own task (T22)",
-        ),
+        Intent::Dispatch { .. } => {
+            Some("not-on-server: local host actions are not shared operations")
+        }
+        Intent::RecordSharedDispatch { .. } => {
+            Some("not-on-server: a shared dispatch record must be its own operation")
+        }
         _ => None,
     }
 }
@@ -971,6 +977,92 @@ mod tests {
             authority.state().get(task).unwrap().status,
             HumanStatus::Open
         );
+    }
+
+    #[test]
+    fn dispatch_is_retained_only_in_the_owning_host_projection() {
+        use crate::{
+            domain::{AgentHost, Dispatch},
+            sync_client::{Config, Snapshot},
+        };
+        let db = TempDb::new();
+        let mut authority = db.authority();
+        let task = Uuid::new_v4();
+        authority.submit("you", &[create(task, "shared")]).unwrap();
+        let mut replica = authority.state().clone();
+        let machine = Uuid::new_v4();
+        let elsewhere = Uuid::new_v4();
+        let record = |actor, machine, expected_revision| {
+            let record = Dispatch {
+                argv: vec!["agent".into()],
+                worktree: "/local/only".into(),
+                branch: "feature".into(),
+                base: None,
+                base_ref: None,
+                base_commit: None,
+                base_remote: None,
+                host: AgentHost::Herdr,
+                session: "workspace".into(),
+                at: std::time::UNIX_EPOCH,
+                cleaned: false,
+            };
+            Op::local(
+                actor,
+                Intent::RecordSharedDispatch {
+                    task,
+                    machine,
+                    expected_revision,
+                    record: Box::new(record),
+                },
+            )
+        };
+        let config = |actor, host: Option<Uuid>| {
+            let host = host.map_or_else(String::new, |id| format!("host_id = \"{id}\"\n"));
+            Config::parse(&format!(
+                "[sync]\nendpoint = \"http://127.0.0.1:8080\"\nworkspace = \"{}\"\nactor = \"{actor}\"\ntoken = \"test\"\n{host}", Uuid::new_v4(),
+            )).unwrap()
+        };
+        let mut first = record("alice", Uuid::nil(), replica.get(task).unwrap().revision);
+        assert!(config("alice", None).wire_op(&mut first).is_err());
+        config("alice", Some(machine)).wire_op(&mut first).unwrap();
+        let accepted = authority.submit("alice", &[first]).unwrap();
+        assert!(
+            matches!(accepted[0], OpResult::Accepted { .. }),
+            "{accepted:?}"
+        );
+        let revision = authority.state().get(task).unwrap().revision;
+        for (actor, wrong) in [("alice", elsewhere), ("bob", machine)] {
+            let refused = authority
+                .submit(actor, &[record(actor, wrong, revision)])
+                .unwrap();
+            assert!(
+                matches!(&refused[0], OpResult::Rejected { reason, .. } if reason.contains("other-host"))
+            );
+        }
+        for row in authority.ops_after(1, 10).unwrap() {
+            row.replay(&mut replica).unwrap();
+        }
+        drop(authority);
+        assert_eq!(
+            serde_json::to_value(&replica).unwrap(),
+            serde_json::to_value(db.authority().state()).unwrap()
+        );
+        for (actor, host, visible) in [
+            ("alice", Some(machine), true),
+            ("alice", Some(elsewhere), false),
+            ("bob", Some(machine), false),
+            ("alice", None, false),
+        ] {
+            let state = config(actor, host)
+                .project_snapshot(Snapshot {
+                    seq: 2,
+                    state: replica.clone(),
+                })
+                .unwrap();
+            let task = state.get(task).unwrap();
+            assert_eq!(task.status, HumanStatus::Open);
+            assert_eq!(task.dispatch.is_some(), visible);
+        }
     }
 
     /// Unsupported actions are refused, never logged.

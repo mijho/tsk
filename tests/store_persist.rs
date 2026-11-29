@@ -44,14 +44,14 @@ fn platform_nanos(nanos: u32) -> u32 {
 
 fn platform_current_fixture() -> Vec<u8> {
     #[cfg(not(windows))]
-    return include_bytes!("fixtures/current_store_v20.json").to_vec();
+    return include_bytes!("fixtures/current_store_v21.json").to_vec();
     #[cfg(windows)]
     {
         // Round-trip through the persisted type, not Value's sorted map. SystemTime applies
         // Windows' 100 ns precision while DomainState preserves the canonical field order.
         let state: DomainState =
-            serde_json::from_str(include_str!("fixtures/current_store_v20.json"))
-                .expect("v20 fixture");
+            serde_json::from_str(include_str!("fixtures/current_store_v21.json"))
+                .expect("v21 fixture");
         serde_json::to_vec_pretty(&state).expect("encode platform fixture")
     }
 }
@@ -346,28 +346,28 @@ fn literal_v5_fixture_migrates_to_canonical_current() {
     );
 }
 
-/// v19 is the current format: it opens with no migration, a task with no `due` key has no
+/// v21 is the current format: it opens with no migration, a task with no `due` key has no
 /// due day, it writes no version copy, and it saves byte for byte.
 #[test]
-fn literal_v19_fixture_is_current_and_round_trips() {
+fn literal_v21_fixture_is_current_and_round_trips() {
     let dir = temp_state_dir();
     let _guard = TempDirGuard(dir.clone());
     let current = platform_current_fixture();
-    fs::write(dir.join("tsk.json"), &current).expect("install current v19 fixture");
+    fs::write(dir.join("tsk.json"), &current).expect("install current v21 fixture");
     let store = TaskStore::new(&dir);
 
-    let loaded = store.load().expect("load current v19 fixture");
+    let loaded = store.load().expect("load current v21 fixture");
     assert_eq!(loaded.format_version(), STORE_FORMAT_VERSION);
     assert!(loaded.tasks().iter().all(|task| task.due.is_none()));
     store.save(&loaded).expect("save current state");
     assert!(
-        !dir.join("tsk.json.v20").exists(),
+        !dir.join("tsk.json.v21").exists(),
         "a current document needs no version copy"
     );
     assert_eq!(
         fs::read(dir.join("tsk.json")).expect("read live document"),
         current,
-        "a v19 state must serialize as canonical platform v19"
+        "a v21 state must serialize as canonical platform v21"
     );
 }
 
@@ -401,19 +401,19 @@ fn an_untitled_archived_project_stays_archived_and_untitled() {
     let dir = temp_state_dir();
     let _guard = TempDirGuard(dir.clone());
     let mut document: serde_json::Value =
-        serde_json::from_str(include_str!("fixtures/current_store_v20.json")).expect("v20");
+        serde_json::from_str(include_str!("fixtures/current_store_v21.json")).expect("v21");
     document["projects"] = serde_json::json!({ "/tmp/example-project": { "archived": true } });
-    let v7 = serde_json::to_vec_pretty(&document).expect("encode v7");
-    fs::write(dir.join("tsk.json"), &v7).expect("install v7 fixture");
+    let v21 = serde_json::to_vec_pretty(&document).expect("encode v21");
+    fs::write(dir.join("tsk.json"), &v21).expect("install v21 fixture");
     let store = TaskStore::new(&dir);
 
-    let loaded = store.load().expect("load v7 fixture");
+    let loaded = store.load().expect("load v21 fixture");
     assert_eq!(loaded.format_version(), STORE_FORMAT_VERSION);
     assert!(loaded.is_project_archived("/tmp/example-project"));
     assert_eq!(loaded.project_title("/tmp/example-project"), None);
-    store.save(&loaded).expect("save migrated state");
+    store.save(&loaded).expect("save current state");
     assert!(
-        !dir.join("tsk.json.v20").exists(),
+        !dir.join("tsk.json.v21").exists(),
         "a current document needs no copy"
     );
     let live: serde_json::Value =

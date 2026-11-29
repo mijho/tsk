@@ -96,12 +96,12 @@ impl Outbox {
     }
 
     pub(crate) fn confirmed(&self) -> Option<&Snapshot> {
-        // Protocol 2 rebuilds shared history. Keep the v19 cursor as a floor,
-        // but require a fresh snapshot before replay or push.
+        // Keep the pre-upgrade cursor as a floor, but require a fresh snapshot
+        // before replay or push.
         self.document
             .confirmed
             .as_ref()
-            .filter(|snapshot| snapshot.state.format_version() != 19)
+            .filter(|snapshot| !matches!(snapshot.state.format_version(), 19 | 20))
     }
 
     pub(crate) fn confirm(&mut self, snapshot: Snapshot) -> io::Result<()> {
