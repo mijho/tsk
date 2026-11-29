@@ -69,7 +69,7 @@ call. One op is one undo-entry boundary; a bulk verb is one `Batch` op.
 | Create | Server assigns the number. Offline creates show `T~<idprefix>` until confirmed. |
 | Done → release | Server starts eligible ready tasks in the same commit as the done op. Each log row carries the decided releases (`task` UUID and `after` prerequisite number). Offline replay does not decide releases. No host launch. |
 | Delete / restore | Tombstone; restore is an op. |
-| Undo | Per actor: a compensating op for that actor's last op. No shared undo stack. |
+| Undo | The authority compensates the requesting actor's latest reversible op. It refuses stale inverses without consuming them. Clients replay the logged inverse, not a shared undo stack. The online board's `ctrl+u` integration lands with T25. |
 | Dispatch record | Host-tagged. Never interpreted on another host. |
 
 ## Claims
@@ -87,9 +87,8 @@ claim is refused. A stale claim is flagged, never auto-released (human status is
 - SQLite (`rusqlite`, bundled). Tables: `ops(seq, op_id UNIQUE, actor, at, body, numbers, releases)`,
   `rejections(op_id, actor, body, reason)`, `projection(seq, state)` (the authority's
   `DomainState`), `counters`, `tokens(hash, actor, scope)`, `meta(protocol_version)`.
-- The server takes no `Undo` or `Dispatch` op, alone or inside a `Transaction`, until
-  per-actor undo (T21) and host-tagged dispatch (T22) define them; both are refused
-  `not-on-server`.
+- `Undo` must be a standalone op; nested undo is refused. `Dispatch` is refused
+  `not-on-server`, alone or nested, until host-tagged dispatch (T22).
 - Endpoints: `POST /ops`, `GET /snapshot`, `GET /ops?after=N`, `GET /events` (SSE),
   `GET /` (PWA). Bearer token per actor; actor lands in every history event.
 - Tokens: `tsk-sync token add <config> <actor> [--read]` prints one once; the database
@@ -111,6 +110,9 @@ claim is refused. A stale claim is flagged, never auto-released (human status is
   writes, and refuse a replacement behind their last confirmed sequence.
 - Protocol 3 adds releases to each log row. Migration gives old rows an empty
   release list so upgrading does not start tasks retroactively.
+- Protocol 4 adds `compensation` to each log row. Normal rows carry `null`; undo rows
+  carry the authority's guarded inverse. Mutations accepted before this upgrade do
+  not gain undo history.
 - Runs under systemd on the VM. Buffered ingress keeps partial uploads and slow
   readers away from the authority worker. Exe.dev fronts HTTPS; CLI clients can
   use an SSH tunnel. See `deploy/tsk-sync/README.md` for installation, the
