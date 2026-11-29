@@ -908,6 +908,17 @@ mod tests {
         let db = TempDb::new();
         let mut authority = db.authority();
         let project = Uuid::new_v4().to_string();
+        let mut seed = create(Uuid::new_v4(), "in project");
+        let Intent::Create { scope, .. } = &mut seed.intent else {
+            unreachable!()
+        };
+        *scope = TaskScope::Project {
+            path: project.clone(),
+        };
+        assert!(matches!(
+            authority.submit("you", &[seed]).unwrap()[0],
+            OpResult::Accepted { .. }
+        ));
         let rename = |title: &str| Intent::SetProjectTitle {
             project: project.clone(),
             title: Some(title.into()),
