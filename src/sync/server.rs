@@ -556,6 +556,7 @@ mod tests {
         let cases: Vec<(String, u16)> = vec![
             (auth.clone(), 426),
             (format!("X-Tsk-Protocol: 0\r\n{auth}"), 426),
+            (format!("X-Tsk-Protocol: 1\r\n{auth}"), 426),
             (format!("X-Tsk-Protocol: 3\r\n{auth}"), 426),
             (format!("X-Tsk-Protocol: one\r\n{auth}"), 426),
             (
@@ -588,8 +589,8 @@ mod tests {
             assert_eq!(status, *expected, "{headers:?}: {body}");
             if status == 426 {
                 let refusal: serde_json::Value = serde_json::from_str(&body).unwrap();
-                assert_eq!(refusal["minimum"], 1);
-                assert_eq!(refusal["server"], 1);
+                assert_eq!(refusal["minimum"], crate::sync::MIN_PROTOCOL_VERSION);
+                assert_eq!(refusal["server"], crate::sync::PROTOCOL_VERSION);
             }
         }
         serving.join().expect("server thread");
