@@ -904,6 +904,32 @@ mod tests {
     }
 
     #[test]
+    fn undo_reverses_two_project_renames_in_reverse_order() {
+        let db = TempDb::new();
+        let mut authority = db.authority();
+        let project = Uuid::new_v4().to_string();
+        let rename = |title: &str| Intent::SetProjectTitle {
+            project: project.clone(),
+            title: Some(title.into()),
+        };
+        let batch = Op::local(
+            "alice",
+            Intent::Transaction {
+                intents: vec![rename("First"), rename("Second")],
+            },
+        );
+        assert!(matches!(
+            authority.submit("alice", &[batch]).unwrap()[0],
+            OpResult::Accepted { .. }
+        ));
+        assert_eq!(authority.state().project_title(&project), Some("Second"));
+        let undo = Op::local("alice", Intent::Undo);
+        let result = authority.submit("alice", &[undo]).unwrap();
+        assert!(matches!(result[0], OpResult::Accepted { .. }), "{result:?}");
+        assert_eq!(authority.state().project_title(&project), None);
+    }
+
+    #[test]
     fn undo_reverses_a_transaction_that_edits_one_task_twice() {
         let db = TempDb::new();
         let mut authority = db.authority();
