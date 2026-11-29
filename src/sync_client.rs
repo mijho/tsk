@@ -15,10 +15,10 @@ use uuid::Uuid;
 use crate::domain::{DomainState, Op, OWNER};
 
 /// The protocol version this server speaks.
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
 
 /// The oldest client protocol this server still answers.
-pub const MIN_PROTOCOL_VERSION: u32 = 1;
+pub const MIN_PROTOCOL_VERSION: u32 = 2;
 
 /// The request header that names the client's protocol version.
 pub const PROTOCOL_HEADER: &str = "X-Tsk-Protocol";
@@ -244,7 +244,7 @@ struct SequencedOp {
 
 /// Apply a confirmed operation exactly as the authority does.
 pub(crate) fn apply_confirmed(state: &mut DomainState, op: &Op) -> Result<(), String> {
-    state.apply(op).map_err(|error| error.to_string())?;
+    state.apply_shared(op).map_err(|error| error.to_string())?;
     state.assign_numbers_for_persistence();
     state.take_completed();
     state.take_pending_launches();

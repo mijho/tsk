@@ -72,6 +72,7 @@ const MIGRATIONS: &[MigrationStep] = &[
     through_retired,
     through_retired,
     through_retired,
+    migrate_v19_to_v20,
 ];
 
 /// Format versions unreleased dev builds stamped on their stores. They are refused like a
@@ -80,6 +81,11 @@ const RETIRED_FORMATS: std::ops::RangeInclusive<u32> = 8..=18;
 
 /// A step through a retired format number: nothing to change.
 fn through_retired(document: serde_json::Value) -> Result<serde_json::Value, StoreError> {
+    Ok(document)
+}
+
+/// v20 adds shared history events; older tasks and trash already parse unchanged.
+fn migrate_v19_to_v20(document: serde_json::Value) -> Result<serde_json::Value, StoreError> {
     Ok(document)
 }
 
@@ -2227,7 +2233,7 @@ mod tests {
         let value: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(dir.join(STATE_FILE)).expect("read"))
                 .expect("json");
-        assert_eq!(value["format_version"], 19);
+        assert_eq!(value["format_version"], STORE_FORMAT_VERSION);
         assert_eq!(value["next_notice_number"], 1);
     }
 
@@ -2245,7 +2251,7 @@ mod tests {
             error,
             StoreError::UnsupportedFormat {
                 found: 0,
-                supported: 19
+                supported: STORE_FORMAT_VERSION
             }
         ));
         let on_disk: serde_json::Value =
@@ -2256,7 +2262,7 @@ mod tests {
 
     #[test]
     fn load_refuses_noncurrent_format_without_rewriting() {
-        for format_version in [0, 12, 20] {
+        for format_version in [0, 12, STORE_FORMAT_VERSION + 1] {
             let dir = temp_dir("format-noncurrent");
             let _guard = TempDirGuard(dir.clone());
             let document = serde_json::json!({
@@ -2274,7 +2280,7 @@ mod tests {
                     error,
                     StoreError::UnsupportedFormat {
                         found,
-                        supported: 19
+                        supported: STORE_FORMAT_VERSION
                     } if found == format_version
                 ),
                 "{error}"
@@ -2291,7 +2297,7 @@ mod tests {
         let dir = temp_dir("format-save-state");
         let _guard = TempDirGuard(dir.clone());
         let state: DomainState = serde_json::from_value(serde_json::json!({
-            "format_version": 20,
+            "format_version": STORE_FORMAT_VERSION + 1,
             "next_task_number": 1,
             "tasks": [],
             "undo_stack": []
@@ -2304,9 +2310,9 @@ mod tests {
         assert!(matches!(
             error,
             StoreError::UnsupportedFormat {
-                found: 20,
-                supported: 19
-            }
+                found,
+                supported: STORE_FORMAT_VERSION
+            } if found == STORE_FORMAT_VERSION + 1
         ));
         assert!(!dir.join(STATE_FILE).exists());
     }
@@ -2319,7 +2325,7 @@ mod tests {
         store.save(&DomainState::new()).expect("seed current store");
         let before = fs::read(dir.join(STATE_FILE)).expect("read current store");
         let mut local: DomainState = serde_json::from_value(serde_json::json!({
-            "format_version": 20,
+            "format_version": STORE_FORMAT_VERSION + 1,
             "next_task_number": 1,
             "tasks": [],
             "undo_stack": []
@@ -2332,9 +2338,9 @@ mod tests {
         assert!(matches!(
             error,
             StoreError::UnsupportedFormat {
-                found: 20,
-                supported: 19
-            }
+                found,
+                supported: STORE_FORMAT_VERSION
+            } if found == STORE_FORMAT_VERSION + 1
         ));
         assert_eq!(
             fs::read(dir.join(STATE_FILE)).expect("read unchanged"),
@@ -2347,7 +2353,7 @@ mod tests {
         let dir = temp_dir("format-save-newer");
         let _guard = TempDirGuard(dir.clone());
         let newer = serde_json::json!({
-            "format_version": 20,
+            "format_version": STORE_FORMAT_VERSION + 1,
             "tasks": [],
             "undo_stack": []
         });
@@ -2360,9 +2366,9 @@ mod tests {
             matches!(
                 error,
                 StoreError::UnsupportedFormat {
-                    found: 20,
-                    supported: 19
-                }
+                    found,
+                    supported: STORE_FORMAT_VERSION
+                } if found == STORE_FORMAT_VERSION + 1
             ),
             "{error}"
         );
@@ -3692,7 +3698,8 @@ mod tests {
 
     #[test]
     fn load_refuses_a_higher_version_and_changes_nothing_in_the_state_dir() {
-        for (format_version, supported) in [(20u32, 19u32), (21, 19)] {
+        let supported = STORE_FORMAT_VERSION;
+        for format_version in [supported + 1, supported + 2] {
             let dir = temp_dir("format-higher");
             let _guard = TempDirGuard(dir.clone());
             let document = serde_json::json!({
@@ -3713,7 +3720,7 @@ mod tests {
             assert!(
                 matches!(
                     error,
-                    StoreError::UnsupportedFormat { found, supported: 19 } if found == format_version
+                    StoreError::UnsupportedFormat { found, supported: maximum } if found == format_version && maximum == supported
                 ),
                 "{error}"
             );

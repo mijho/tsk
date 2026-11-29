@@ -171,6 +171,31 @@ pub fn event_text(event: &TaskEvent) -> Option<String> {
     };
     Some(match event.kind {
         TaskEventKind::Created => "created".to_string(),
+        TaskEventKind::SyncFieldsReplaced => {
+            let fields = detail?
+                .replaced
+                .iter()
+                .map(|(field, previous)| match previous {
+                    Some(previous) => format!("{} was {previous:?}", field.label()),
+                    None => format!("{} was unset", field.label()),
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("shared edit replaced: {fields}")
+        }
+        TaskEventKind::SyncStatusConflict => detail
+            .and_then(|d| Some((d.expected_status?, d.from?, d.to?)))
+            .map_or_else(
+                || "status conflict".into(),
+                |(expected, actual, applied)| {
+                    format!(
+                        "status conflict: expected {}, found {}; applied {}",
+                        status_word(expected),
+                        status_word(actual),
+                        status_word(applied)
+                    )
+                },
+            ),
         TaskEventKind::StatusSet => match detail.and_then(|detail| detail.after) {
             // A start its last prerequisite's completion made.
             Some(after) => format!("started · after T{after}"),

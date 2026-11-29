@@ -46,7 +46,7 @@ The human works the board in a TUI; agents read and write the same tasks with th
 - Dispatch: https://gettsk.sh/docs/dispatch.md
 - Keys: https://gettsk.sh/docs/keys.md
 - Capture: https://gettsk.sh/docs/capture.md
-- Task page: https://gettsk.sh/docs/task-page.md
+- Task page and shared edit history: https://gettsk.sh/docs/task-page.md
 - Steps: https://gettsk.sh/docs/steps.md
 - tsk for agents: https://gettsk.sh/docs/agents.md
 - Coordinator skill: https://gettsk.sh/docs/coordinator.md

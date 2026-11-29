@@ -8,7 +8,7 @@ use uuid::Uuid;
 use super::events::{mutation_time, with_mutation_inputs};
 use super::{
     Assignee, BlockKind, DispatchIntent, DomainError, DomainState, HumanStatus, ProvenanceOrigin,
-    RoundIntent, Task, TaskScope,
+    RoundIntent, SharedField, Task, TaskScope,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -342,8 +342,17 @@ impl DomainState {
 
     /// Apply an accepted domain intent with the envelope's time and actor.
     pub fn apply(&mut self, op: &Op) -> Result<ApplyOutcome, ApplyError> {
+        self.apply_op(op, false)
+    }
+
+    /// Replay an op in authority order, including its shared conflict history.
+    pub(crate) fn apply_shared(&mut self, op: &Op) -> Result<ApplyOutcome, ApplyError> {
+        self.apply_op(op, true)
+    }
+
+    fn apply_op(&mut self, op: &Op, shared: bool) -> Result<ApplyOutcome, ApplyError> {
         let outcome = with_mutation_inputs(op.at, op.id, &op.actor, || {
-            self.apply_intent(&op.intent, &op.actor)
+            self.apply_intent(&op.intent, &op.actor, shared)
         });
         if outcome.is_ok() {
             RECORDED.with(|recorded| {
@@ -355,14 +364,24 @@ impl DomainState {
         outcome
     }
 
-    fn apply_intent(&mut self, intent: &Intent, actor: &str) -> Result<ApplyOutcome, ApplyError> {
+    fn apply_intent(
+        &mut self,
+        intent: &Intent,
+        actor: &str,
+        shared: bool,
+    ) -> Result<ApplyOutcome, ApplyError> {
+        let previous = if shared {
+            self.shared_fields_before(intent)
+        } else {
+            Vec::new()
+        };
         let mut status_conflicts = Vec::new();
         let changed = match intent {
             Intent::Transaction { intents } => {
                 let mut staged = self.clone();
                 let mut changed = false;
                 for intent in intents {
-                    let result = staged.apply_intent(intent, actor)?;
+                    let result = staged.apply_intent(intent, actor, shared)?;
                     changed |= result.changed;
                     status_conflicts.extend(result.status_conflicts);
                 }
@@ -579,10 +598,65 @@ impl DomainState {
                 changed
             }
         };
+        if shared && !matches!(intent, Intent::Transaction { .. }) {
+            for conflict in &status_conflicts {
+                self.record_sync_status_conflict(*conflict)?;
+            }
+            for (id, fields) in previous {
+                self.record_sync_replaced_fields(id, fields)?;
+            }
+        }
         Ok(ApplyOutcome {
             changed,
             status_conflicts,
         })
+    }
+
+    fn shared_fields_before(
+        &self,
+        intent: &Intent,
+    ) -> Vec<(Uuid, Vec<(SharedField, Option<String>)>)> {
+        let fields: Vec<_>;
+        let ids = match intent {
+            Intent::EditTask { task, patch } => {
+                fields = [
+                    (patch.title.is_some(), SharedField::Title),
+                    (
+                        matches!(patch.notes, Some(NotesEdit::Replace(_))),
+                        SharedField::Notes,
+                    ),
+                    (patch.thread.is_some(), SharedField::Thread),
+                    (patch.assignee.is_some(), SharedField::Assignee),
+                    (patch.base.is_some(), SharedField::Base),
+                    (patch.due.is_some(), SharedField::Due),
+                ]
+                .into_iter()
+                .filter_map(|(present, field)| present.then_some(field))
+                .collect();
+                std::slice::from_ref(task)
+            }
+            Intent::SetAssignee { tasks, .. } => {
+                fields = vec![SharedField::Assignee];
+                tasks
+            }
+            Intent::SetBase { tasks, .. } => {
+                fields = vec![SharedField::Base];
+                tasks
+            }
+            _ => return Vec::new(),
+        };
+        ids.iter()
+            .filter_map(|id| self.get(*id))
+            .map(|task| {
+                (
+                    task.id,
+                    fields
+                        .iter()
+                        .map(|&field| (field, task.shared_field(field)))
+                        .collect(),
+                )
+            })
+            .collect()
     }
 
     /// Validate a status batch before any change: prevalidated ids, live targets, round keys,

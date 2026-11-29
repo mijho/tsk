@@ -54,7 +54,7 @@ impl Outbox {
         let lock = fsperm::open_lock_file(&dir.join("sync-outbox.lock"))?;
         lock.lock()?;
         let endpoint = config.endpoint.to_string();
-        let document = match fs::read(dir.join(FILE)) {
+        let mut document = match fs::read(dir.join(FILE)) {
             Ok(bytes) => serde_json::from_slice::<Document>(&bytes).map_err(io::Error::other)?,
             Err(error) if error.kind() == io::ErrorKind::NotFound => Document {
                 version: VERSION,
@@ -82,6 +82,15 @@ impl Outbox {
             return Err(io::Error::other(
                 "sync outbox contains an operation by another actor",
             ));
+        }
+        // Protocol 2 rebuilds shared history. Do not replay it on a stale v19
+        // base, but keep pending envelopes intact for the first fresh snapshot.
+        if document
+            .confirmed
+            .as_ref()
+            .is_some_and(|s| s.state.format_version() == 19)
+        {
+            document.confirmed = None;
         }
         Ok(Self {
             _lock: lock,

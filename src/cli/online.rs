@@ -69,6 +69,10 @@ pub(super) fn load(
 }
 
 fn refresh(config: &Config, client: &Client, outbox: &mut Outbox) -> Result<DomainState, String> {
+    if outbox.confirmed().is_none() && outbox.first().is_some() {
+        let snapshot = client.snapshot().map_err(|error| error.to_string())?;
+        outbox.confirm(snapshot).map_err(outbox_error)?;
+    }
     flush(client, outbox)?;
     // A write can lose its response even when reads still succeed. Reconcile an
     // exact log match before replaying the remaining queue over the new base.
@@ -112,12 +116,14 @@ fn flush(client: &Client, outbox: &mut Outbox) -> Result<Option<Numbers>, String
         };
         match outcome {
             OpResult::Accepted { seq, numbers, .. } => {
+                // A refreshed base can already include a write whose reply was lost.
+                let already_in_snapshot = outbox.confirmed().is_some_and(|base| base.seq >= seq);
                 let (snapshot, observed) = match client.pull(outbox.confirmed(), Some(op)) {
                     Ok(pull) => pull,
                     Err(ClientError::Transport) => return Ok(None),
                     Err(error) => return Err(format!("{error}; operation {id} is still queued")),
                 };
-                if observed != Some(seq) {
+                if !already_in_snapshot && observed != Some(seq) {
                     return Err(format!(
                         "authority log did not confirm operation {id} at sequence {seq}"
                     ));

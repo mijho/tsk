@@ -206,6 +206,8 @@ A typed name reads like an [assignee name](/docs/dispatch/#assignee-names): `you
 
 Below the steps, the paper trail lists who did what to the task, newest first. It opens collapsed as `PAPER TRAIL · 14 ▸`. Press `g`, or `Enter` on the heading, to expand it.
 
+In a shared workspace, the server applies edits in arrival order. The paper trail keeps replaced field values and flags status changes made from an out-of-date status.
+
 - An agent's entries name its profile, such as `@claude`. Yours read `you`, or your [configured name](/docs/storage/#board-defaults).
 - The same entry by the same author within a minute groups into one: `3 steps checked`.
 - Closed blocks and review rounds end in `▸`. `Enter` or a click expands one in place.

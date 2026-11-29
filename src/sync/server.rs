@@ -325,7 +325,7 @@ mod tests {
         });
         raw(
             addr,
-            &format!("X-Tsk-Protocol: 1\r\n{auth}"),
+            &format!("X-Tsk-Protocol: 2\r\n{auth}"),
             method,
             path,
             body,
@@ -398,7 +398,7 @@ mod tests {
         assert_eq!(status, 200);
         assert_eq!(
             body,
-            r#"{"min_protocol_version":1,"ops":1,"protocol_version":1,"seq":1}"#
+            r#"{"min_protocol_version":2,"ops":1,"protocol_version":2,"seq":1}"#
         );
         let (status, body) = request(
             addr,
@@ -556,21 +556,21 @@ mod tests {
         let cases: Vec<(String, u16)> = vec![
             (auth.clone(), 426),
             (format!("X-Tsk-Protocol: 0\r\n{auth}"), 426),
-            (format!("X-Tsk-Protocol: 2\r\n{auth}"), 426),
+            (format!("X-Tsk-Protocol: 3\r\n{auth}"), 426),
             (format!("X-Tsk-Protocol: one\r\n{auth}"), 426),
             (
-                format!("X-Tsk-Protocol: 1\r\nX-Tsk-Protocol: 1\r\n{auth}"),
+                format!("X-Tsk-Protocol: 2\r\nX-Tsk-Protocol: 2\r\n{auth}"),
                 426,
             ),
-            ("X-Tsk-Protocol: 1\r\n".into(), 401),
-            (format!("X-Tsk-Protocol: 1\r\n{auth}"), 200),
+            ("X-Tsk-Protocol: 2\r\n".into(), 401),
+            (format!("X-Tsk-Protocol: 2\r\n{auth}"), 200),
             (
-                format!("X-Tsk-Protocol: 1\r\nAuthorization: bearer  {token}\r\n"),
+                format!("X-Tsk-Protocol: 2\r\nAuthorization: bearer  {token}\r\n"),
                 200,
             ),
-            (format!("X-Tsk-Protocol: 1\r\n{auth}{auth}"), 400),
+            (format!("X-Tsk-Protocol: 2\r\n{auth}{auth}"), 400),
             (
-                format!("X-Tsk-Protocol: 1\r\nAuthorization: Basic {token}\r\n"),
+                format!("X-Tsk-Protocol: 2\r\nAuthorization: Basic {token}\r\n"),
                 401,
             ),
         ];
@@ -582,7 +582,7 @@ mod tests {
         });
         let (status, body) = raw(addr, "", "GET", "/health", "");
         assert_eq!(status, 200, "health needs no protocol header");
-        assert!(body.contains(r#""min_protocol_version":1"#), "{body}");
+        assert!(body.contains(r#""min_protocol_version":2"#), "{body}");
         for (headers, expected) in &cases {
             let (status, body) = raw(addr, headers, "GET", "/snapshot", "");
             assert_eq!(status, *expected, "{headers:?}: {body}");

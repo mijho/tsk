@@ -21,6 +21,8 @@ pub enum TaskEventKind {
     Created,
     Edited,
     StatusSet,
+    SyncStatusConflict,
+    SyncFieldsReplaced,
     Completed,
     Reopened,
     SoftDeleted,
@@ -86,6 +88,30 @@ pub enum EditedField {
     Due,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SharedField {
+    Title,
+    Notes,
+    Thread,
+    Assignee,
+    Base,
+    Due,
+}
+
+impl SharedField {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Title => "title",
+            Self::Notes => "notes",
+            Self::Thread => "thread",
+            Self::Assignee => "assignee",
+            Self::Base => "base",
+            Self::Due => "due",
+        }
+    }
+}
+
 /// What a cleanup did with the dispatch's worktree and branch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -107,6 +133,12 @@ pub struct EventDetail {
     pub from: Option<super::HumanStatus>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub to: Option<super::HumanStatus>,
+    /// The status an offline writer saw before the authority applied the change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_status: Option<super::HumanStatus>,
+    /// Values that a shared edit replaced, by changed field.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub replaced: std::collections::BTreeMap<SharedField, Option<String>>,
     /// The assignee an `assigned` event set; absent on an `assigned` event means unassigned.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assignee: Option<String>,

@@ -356,7 +356,7 @@ tsk restore
 
 ## Store version
 
-This version writes store format 19. tsk 0.14 and older refuse a format 19 store, as older tsk refuses any newer store. tsk keeps a `tsk.json.v<N>` copy when it upgrades the file.
+This version writes store format 20. Older tsk versions refuse a newer store. tsk keeps a `tsk.json.v<N>` copy when it upgrades the file.
 
 To roll back: quit every board, then copy `tsk.json.v<N>` over `tsk.json`. Changes made since the upgrade are lost.
 

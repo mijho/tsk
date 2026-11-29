@@ -44,14 +44,14 @@ fn platform_nanos(nanos: u32) -> u32 {
 
 fn platform_current_fixture() -> Vec<u8> {
     #[cfg(not(windows))]
-    return include_bytes!("fixtures/current_store_v19.json").to_vec();
+    return include_bytes!("fixtures/current_store_v20.json").to_vec();
     #[cfg(windows)]
     {
         // Round-trip through the persisted type, not Value's sorted map. SystemTime applies
         // Windows' 100 ns precision while DomainState preserves the canonical field order.
         let state: DomainState =
-            serde_json::from_str(include_str!("fixtures/current_store_v19.json"))
-                .expect("v19 fixture");
+            serde_json::from_str(include_str!("fixtures/current_store_v20.json"))
+                .expect("v20 fixture");
         serde_json::to_vec_pretty(&state).expect("encode platform fixture")
     }
 }
@@ -361,7 +361,7 @@ fn literal_v19_fixture_is_current_and_round_trips() {
     assert!(loaded.tasks().iter().all(|task| task.due.is_none()));
     store.save(&loaded).expect("save current state");
     assert!(
-        !dir.join("tsk.json.v19").exists(),
+        !dir.join("tsk.json.v20").exists(),
         "a current document needs no version copy"
     );
     assert_eq!(
@@ -401,7 +401,7 @@ fn an_untitled_archived_project_stays_archived_and_untitled() {
     let dir = temp_state_dir();
     let _guard = TempDirGuard(dir.clone());
     let mut document: serde_json::Value =
-        serde_json::from_str(include_str!("fixtures/current_store_v19.json")).expect("v19");
+        serde_json::from_str(include_str!("fixtures/current_store_v20.json")).expect("v20");
     document["projects"] = serde_json::json!({ "/tmp/example-project": { "archived": true } });
     let v7 = serde_json::to_vec_pretty(&document).expect("encode v7");
     fs::write(dir.join("tsk.json"), &v7).expect("install v7 fixture");
@@ -413,7 +413,7 @@ fn an_untitled_archived_project_stays_archived_and_untitled() {
     assert_eq!(loaded.project_title("/tmp/example-project"), None);
     store.save(&loaded).expect("save migrated state");
     assert!(
-        !dir.join("tsk.json.v19").exists(),
+        !dir.join("tsk.json.v20").exists(),
         "a current document needs no copy"
     );
     let live: serde_json::Value =
@@ -1333,13 +1333,15 @@ fn reload_merge_save_keeps_a_sibling_writers_project_record_and_applies_the_loca
 fn noncurrent_store_is_refused_without_rewriting_the_file() {
     let dir = temp_state_dir();
     let _guard = TempDirGuard(dir.clone());
-    let document = serde_json::json!({ "format_version": 20, "next_task_number": 2, "tasks": [], "undo_stack": [] });
+    let document = serde_json::json!({ "format_version": STORE_FORMAT_VERSION + 1, "next_task_number": 2, "tasks": [], "undo_stack": [] });
     let bytes = serde_json::to_vec_pretty(&document).expect("json");
     fs::write(dir.join("tsk.json"), &bytes).expect("write noncurrent store");
     let error = TaskStore::new(&dir)
         .save(&DomainState::new())
         .expect_err("current writer refuses noncurrent store");
-    assert!(error.to_string().contains("expected 19"));
+    assert!(error
+        .to_string()
+        .contains(&format!("expected {STORE_FORMAT_VERSION}")));
     assert_eq!(fs::read(dir.join("tsk.json")).expect("read"), bytes);
 }
 

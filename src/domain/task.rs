@@ -353,6 +353,18 @@ impl From<String> for Assignee {
 }
 
 impl Task {
+    pub(super) fn shared_field(&self, field: super::SharedField) -> Option<String> {
+        use super::SharedField::{Assignee, Base, Due, Notes, Thread, Title};
+        match field {
+            Title => Some(self.title.clone()),
+            Notes => self.notes.clone(),
+            Thread => self.thread.clone(),
+            Assignee => self.assignee.clone(),
+            Base => self.base.clone(),
+            Due => self.due.clone(),
+        }
+    }
+
     /// The assignee with its kind, if any.
     pub fn assigned(&self) -> Option<Assignee> {
         self.assignee.as_ref().map(|name| Assignee {
@@ -649,7 +661,7 @@ fn base_detail(base: &Option<String>) -> Option<EventDetail> {
 }
 
 /// Document version written by this binary.
-pub const STORE_FORMAT_VERSION: u32 = 19;
+pub const STORE_FORMAT_VERSION: u32 = 20;
 
 /// Hex digits of the id a provisional `T~` label shows.
 pub const PROVISIONAL_DIGITS: usize = 8;
@@ -1346,6 +1358,49 @@ impl DomainState {
     /// Set human status. Human status is truth; callers are user commands only.
     pub fn set_status(&mut self, id: Uuid, status: HumanStatus) -> Result<(), DomainError> {
         self.apply_status(id, status, TaskEventKind::StatusSet)
+    }
+
+    pub(super) fn record_sync_status_conflict(
+        &mut self,
+        conflict: super::StatusConflict,
+    ) -> Result<(), DomainError> {
+        let task = self.task_mut(conflict.task)?;
+        task.history.push(event(
+            TaskEventKind::SyncStatusConflict,
+            mutation_time(),
+            None,
+            Some(EventDetail {
+                expected_status: Some(conflict.expected),
+                from: Some(conflict.actual),
+                to: Some(task.status),
+                ..EventDetail::default()
+            }),
+        ));
+        Ok(())
+    }
+
+    pub(super) fn record_sync_replaced_fields(
+        &mut self,
+        id: Uuid,
+        before: Vec<(super::SharedField, Option<String>)>,
+    ) -> Result<(), DomainError> {
+        let task = self.task_mut(id)?;
+        let replaced: BTreeMap<_, _> = before
+            .into_iter()
+            .filter(|(field, previous)| task.shared_field(*field) != *previous)
+            .collect();
+        if !replaced.is_empty() {
+            task.history.push(event(
+                TaskEventKind::SyncFieldsReplaced,
+                mutation_time(),
+                None,
+                Some(EventDetail {
+                    replaced,
+                    ..EventDetail::default()
+                }),
+            ));
+        }
+        Ok(())
     }
 
     /// [`Self::set_status`] on behalf of `by` (`you` or an agent profile), who opens or

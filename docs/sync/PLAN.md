@@ -63,8 +63,8 @@ call. One op is one undo-entry boundary; a bulk verb is one `Batch` op.
 | Field | Rule |
 | --- | --- |
 | Steps, replies, blocks, review rounds | Stable ids or append-only: union. |
-| Title, notes, thread, assignee, due, base | Last op to reach the server wins; the loser lands in the paper trail. |
-| Status | Op carries `from`. If current ≠ `from`, accept and flag a conflict for a human. Never pick silently. |
+| Title, notes, thread, assignee, due, base | Last replacement to reach the server wins for each named field. Replaced values land in the paper trail. Notes append does not replace. |
+| Status | Op carries `from`. If current ≠ `from`, apply the otherwise valid move and record expected, actual, and resulting status in the paper trail. |
 | `after` | Stored by task id. Numbers are display only. |
 | Create | Server assigns the number. Offline creates show `T~<idprefix>` until confirmed. |
 | Done → release | Decided by the server when the done op lands, never by clients. |
@@ -106,6 +106,8 @@ claim is refused. A stale claim is flagged, never auto-released (human status is
   carries `X-Tsk-Protocol: <n>`; a missing, malformed, repeated, lower-than-minimum, or
   higher-than-server value answers 426 `{"error", "client", "minimum", "server"}`, before
   the token is checked. `/health` reports `protocol_version` and `min_protocol_version`.
+- Protocol 2 adds shared conflict history. The authority rebuilds its projection from
+  the accepted log. Clients fetch a fresh projection without dropping pending writes.
 - Runs under systemd on the VM. Buffered ingress keeps partial uploads and slow
   readers away from the authority worker. Exe.dev fronts HTTPS; CLI clients can
   use an SSH tunnel. See `deploy/tsk-sync/README.md` for installation, the

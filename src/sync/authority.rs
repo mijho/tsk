@@ -8,7 +8,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use uuid::Uuid;
 
 use super::db::DbError;
-use crate::domain::{DomainState, Intent, Op};
+use crate::domain::{DomainState, Intent, Op, STORE_FORMAT_VERSION};
 
 pub use crate::sync_client::OpResult;
 
@@ -29,11 +29,47 @@ impl Authority {
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?;
-        let (seq, state) = match row {
+        let (seq, state): (i64, DomainState) = match row {
             Some((seq, state)) => (seq, serde_json::from_str(&state).map_err(DbError::Json)?),
             None => (0, DomainState::new()),
         };
-        Ok(Self { db, state, seq })
+        let mut authority = Self { db, state, seq };
+        match authority.state.format_version() {
+            19 => authority.rebuild_projection()?,
+            STORE_FORMAT_VERSION => {}
+            version => {
+                return Err(DbError::Corrupt(format!(
+                    "unsupported projection format {version}"
+                )))
+            }
+        }
+        Ok(authority)
+    }
+
+    /// Rebuild v19 history from the unchanged authority log before serving v2.
+    fn rebuild_projection(&mut self) -> Result<(), DbError> {
+        let mut state = DomainState::new();
+        let mut cursor = 0;
+        while cursor < self.seq {
+            let page = self.ops_after(cursor, 256)?;
+            if page.is_empty() {
+                return Err(DbError::Corrupt("projection leads the accepted log".into()));
+            }
+            for (seq, op) in page {
+                accept(&mut state, &op)
+                    .map_err(|reason| DbError::Corrupt(format!("replay op {seq}: {reason}")))?;
+                cursor = seq;
+            }
+        }
+        if cursor != self.seq {
+            return Err(DbError::Corrupt("accepted log leads the projection".into()));
+        }
+        self.db.execute(
+            "UPDATE projection SET state = ?1 WHERE id = 1",
+            [serde_json::to_string(&state).map_err(DbError::Json)?],
+        )?;
+        self.state = state;
+        Ok(())
     }
 
     /// The last accepted op's `seq`, 0 before any.
@@ -318,6 +354,107 @@ mod tests {
                 undo: false,
             },
         )
+    }
+
+    #[test]
+    fn concurrent_status_writes_keep_a_conflict_on_the_shared_paper_trail() {
+        let db = TempDb::new();
+        let mut authority = db.authority();
+        let task = Uuid::new_v4();
+        authority.submit("you", &[create(task, "shared")]).unwrap();
+        let base = authority.state().clone();
+        authority.submit("you", &[start(task)]).unwrap();
+        let stale = Op::local(
+            "alice",
+            Intent::SetStatus {
+                task,
+                from: HumanStatus::Open,
+                to: HumanStatus::Ready,
+                prerequisite_policy: PrerequisitePolicy::NotApplicable,
+                undo: false,
+            },
+        );
+        let first = authority
+            .submit("alice", std::slice::from_ref(&stale))
+            .unwrap();
+        assert!(matches!(first[0], OpResult::Accepted { seq: 3, .. }));
+        assert_eq!(authority.submit("alice", &[stale]).unwrap(), first);
+        let mut replica = base;
+        for (_, op) in authority.ops_after(1, 10).unwrap() {
+            crate::sync_client::apply_confirmed(&mut replica, &op).unwrap();
+        }
+        let mut old = serde_json::to_value(authority.state()).unwrap();
+        old["format_version"] = 19.into();
+        old["tasks"][0]["history"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|event| event["kind"] != "sync_status_conflict");
+        authority
+            .db
+            .execute("UPDATE projection SET state = ?1", [old.to_string()])
+            .unwrap();
+        drop(authority);
+        let reloaded = db.authority();
+        assert_eq!(
+            serde_json::to_value(&replica).unwrap(),
+            serde_json::to_value(reloaded.state()).unwrap()
+        );
+        let task = replica.get(task).unwrap();
+        assert_eq!(task.status, HumanStatus::Ready);
+        let conflicts: Vec<_> = crate::activity::paper_trail(task)
+            .into_iter()
+            .filter(|row| row.text.contains("status conflict"))
+            .collect();
+        assert_eq!(conflicts.len(), 1);
+        assert_eq!(conflicts[0].by.as_deref(), Some("alice"));
+        assert!(conflicts[0].text.contains("expected open"));
+        assert!(conflicts[0].text.contains("found started"));
+    }
+
+    #[test]
+    fn field_writes_merge_by_arrival_and_keep_replaced_values() {
+        use crate::domain::{Field, NotesEdit, SharedField, TaskEventKind, TaskPatch};
+        let db = TempDb::new();
+        let mut authority = db.authority();
+        let task = Uuid::new_v4();
+        authority.submit("you", &[create(task, "shared")]).unwrap();
+        let edit = |actor, title: &str, notes| {
+            Op::local(
+                actor,
+                Intent::EditTask {
+                    task,
+                    patch: TaskPatch {
+                        title: Some(title.into()),
+                        notes,
+                        ..TaskPatch::default()
+                    },
+                },
+            )
+        };
+        let mut last = edit("alice", "last to arrive", None);
+        last.at = std::time::UNIX_EPOCH;
+        let first = edit(
+            "bob",
+            "first to arrive",
+            Some(NotesEdit::Replace(Field::Set("keep me".into()))),
+        );
+        assert!(matches!(
+            authority.submit("bob", &[first]).unwrap()[0],
+            OpResult::Accepted { .. }
+        ));
+        assert!(matches!(
+            authority.submit("alice", &[last]).unwrap()[0],
+            OpResult::Accepted { .. }
+        ));
+        let task = authority.state().get(task).unwrap();
+        assert_eq!(task.title, "last to arrive");
+        assert_eq!(task.notes.as_deref(), Some("keep me"));
+        let event = task.history.last().unwrap();
+        assert_eq!(event.kind, TaskEventKind::SyncFieldsReplaced);
+        assert_eq!(
+            event.detail.as_ref().unwrap().replaced,
+            [(SharedField::Title, Some("first to arrive".into()))].into()
+        );
     }
 
     #[test]
