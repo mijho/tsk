@@ -259,7 +259,6 @@ impl SequencedOp {
             (Intent::Undo, None) | (_, Some(_)) => return Err("invalid undo log row".into()),
             (_, None) => apply_confirmed_intent(state, &self.op)?,
         }
-        state.take_completed();
         finish_confirmed(state, &self.op, &self.releases)?;
         state.take_undo_entries();
         Ok(())
@@ -278,6 +277,7 @@ pub(crate) fn finish_confirmed(
     op: &Op,
     releases: &[Release],
 ) -> Result<(), String> {
+    state.take_completed();
     state
         .apply_shared_releases(op, releases.iter().map(|r| (r.task, r.after)))
         .map_err(|error| error.to_string())?;

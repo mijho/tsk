@@ -169,6 +169,7 @@ impl Authority {
             };
             let result = match applied {
                 Ok(releases) => {
+                    staged.prune_undo_for_persistence();
                     let mut entries = staged.take_undo_entries();
                     let inverse = if undo.is_some() {
                         None
@@ -511,6 +512,22 @@ mod tests {
         assert_eq!(releases.len(), 1);
         assert_eq!(releases[0].by.as_deref(), Some("bob"));
         assert_eq!(releases[0].detail.as_ref().unwrap().after, Some(2));
+        let mut authority = authority;
+        let undo = Op::local("bob", Intent::Undo);
+        let result = authority.submit("bob", &[undo]).unwrap();
+        assert!(matches!(result[0], OpResult::Accepted { .. }), "{result:?}");
+        assert_eq!(
+            authority.state().get(waiting).unwrap().status,
+            HumanStatus::Ready
+        );
+        assert_eq!(
+            authority.state().get(right).unwrap().status,
+            HumanStatus::Open
+        );
+        assert_eq!(
+            authority.state().get(left).unwrap().status,
+            HumanStatus::Done
+        );
     }
 
     #[test]
@@ -844,6 +861,47 @@ mod tests {
         assert_eq!(
             serde_json::to_value(&replayed).unwrap(),
             serde_json::to_value(authority.state()).unwrap()
+        );
+    }
+
+    /// Unsupported actions are refused, never logged.
+    #[test]
+    fn undo_refuses_to_overwrite_another_actors_change() {
+        let db = TempDb::new();
+        let mut authority = db.authority();
+        let task = Uuid::new_v4();
+        authority.submit("you", &[create(task, "shared")]).unwrap();
+        let mut done = Op::local(
+            "alice",
+            Intent::SetStatus {
+                task,
+                from: HumanStatus::Open,
+                to: HumanStatus::Done,
+                prerequisite_policy: PrerequisitePolicy::NotApplicable,
+                undo: true,
+            },
+        );
+        authority
+            .submit("alice", std::slice::from_ref(&done))
+            .unwrap();
+        done = Op::local(
+            "bob",
+            Intent::SetDue {
+                task,
+                due: Some("2027-01-01".into()),
+            },
+        );
+        authority.submit("bob", &[done]).unwrap();
+        let undo = Op::local("alice", Intent::Undo);
+        for result in authority.submit("alice", &[undo.clone(), undo]).unwrap() {
+            assert!(
+                matches!(result, OpResult::Rejected { reason, .. } if reason.starts_with("stale-undo"))
+            );
+        }
+        assert_eq!(authority.seq(), 3);
+        assert_eq!(
+            authority.state().get(task).unwrap().status,
+            HumanStatus::Done
         );
     }
 
