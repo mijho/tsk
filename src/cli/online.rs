@@ -400,8 +400,14 @@ token = "{token}"
         assert_eq!(listed[0]["status"], "blocked");
         assert_eq!(listed[0]["title"], "edited by Bob");
         assert_eq!(listed[0]["block"]["on"], "other:carol");
-        assert_eq!(listed[0]["activity"][0]["by"], "bob");
-        assert_eq!(listed[0]["activity"][1]["by"], "alice");
+        let activity = listed[0]["activity"].as_array().unwrap();
+        let replaced = activity
+            .iter()
+            .find(|event| event["kind"] == "sync_fields_replaced")
+            .expect("the shared edit's replaced value is visible on the other client");
+        assert_eq!(replaced["by"], "bob");
+        assert_eq!(replaced["detail"]["replaced"]["title"], "shared task");
+        assert!(activity.iter().any(|event| event["by"] == "alice"));
         let filtered = run(&bob, &["list", "--all", "--assignee", "carol", "--json"]);
         assert_eq!(filtered.code, 0, "{filtered:?}");
         let filtered: serde_json::Value = serde_json::from_str(&filtered.stdout).unwrap();
