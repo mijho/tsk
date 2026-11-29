@@ -11,6 +11,8 @@ use super::{
     RoundIntent, SharedField, Task, TaskScope,
 };
 
+type SharedFieldValues = Vec<(SharedField, Option<String>)>;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Op {
@@ -612,10 +614,7 @@ impl DomainState {
         })
     }
 
-    fn shared_fields_before(
-        &self,
-        intent: &Intent,
-    ) -> Vec<(Uuid, Vec<(SharedField, Option<String>)>)> {
+    fn shared_fields_before(&self, intent: &Intent) -> Vec<(Uuid, SharedFieldValues)> {
         let fields: Vec<_>;
         let ids = match intent {
             Intent::EditTask { task, patch } => {
