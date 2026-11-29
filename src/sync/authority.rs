@@ -458,6 +458,35 @@ mod tests {
     }
 
     #[test]
+    fn direct_due_changes_keep_replaced_values_on_authority_and_replica() {
+        use crate::domain::{SharedField, TaskEventKind};
+        let db = TempDb::new();
+        let mut authority = db.authority();
+        let task = Uuid::new_v4();
+        authority.submit("you", &[create(task, "shared")]).unwrap();
+        let mut replica = authority.state().clone();
+        for (actor, due) in [
+            ("alice", Some("2027-01-01")),
+            ("bob", Some("2027-01-02")),
+            ("alice", None),
+        ] {
+            let op = Op::local(actor, Intent::SetDue { task, due: due.map(str::to_owned) });
+            assert!(matches!(authority.submit(actor, &[op]).unwrap()[0], OpResult::Accepted { .. }));
+        }
+        for (_, op) in authority.ops_after(1, 10).unwrap() {
+            crate::sync_client::apply_confirmed(&mut replica, &op).unwrap();
+        }
+        assert_eq!(serde_json::to_value(&replica).unwrap(), serde_json::to_value(authority.state()).unwrap());
+        let task = replica.get(task).unwrap();
+        assert_eq!(task.due, None);
+        let previous: Vec<_> = task.history.iter()
+            .filter(|event| event.kind == TaskEventKind::SyncFieldsReplaced)
+            .map(|event| event.detail.as_ref().unwrap().replaced[&SharedField::Due].as_deref())
+            .collect();
+        assert_eq!(previous, [None, Some("2027-01-01"), Some("2027-01-02")]);
+    }
+
+    #[test]
     fn accepted_ops_get_a_seq_and_numbers_and_survive_a_reload() {
         let db = TempDb::new();
         let mut authority = db.authority();

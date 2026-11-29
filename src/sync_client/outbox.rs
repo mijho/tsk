@@ -219,16 +219,50 @@ mod tests {
     use super::*;
     use crate::domain::Intent;
 
+    struct Temp(PathBuf);
+    impl Temp {
+        fn new() -> Self {
+            use std::sync::atomic::{AtomicU64, Ordering};
+            static NEXT: AtomicU64 = AtomicU64::new(0);
+            let next = NEXT.fetch_add(1, Ordering::Relaxed);
+            Self(std::env::temp_dir().join(format!("tsk-outbox-{next}-{}", Uuid::new_v4())))
+        }
+    }
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn upgrade_preserves_the_cursor_floor_and_pending_envelope() {
+        let temp = Temp::new();
+        let config = Config::parse(&super::super::tests::valid()).unwrap();
+        let op = Op::local(&config.actor, Intent::HideAssignee { name: "example".into() });
+        let snapshot = |seq| Snapshot { seq, state: DomainState::new() };
+        {
+            let mut outbox = Outbox::open(&temp.0, &config).unwrap();
+            let mut old = serde_json::to_value(snapshot(9)).unwrap();
+            old["state"]["format_version"] = 19.into();
+            outbox.document.confirmed = Some(serde_json::from_value(old).unwrap());
+            outbox.enqueue(op.clone()).unwrap();
+        }
+        for _ in 0..2 {
+            let mut outbox = Outbox::open(&temp.0, &config).unwrap();
+            assert!(outbox.confirmed().is_none(), "v19 must not be a replay base");
+            assert!(outbox.confirm(snapshot(8)).unwrap_err().to_string().contains("moved backwards"));
+            assert_eq!(outbox.first(), Some(&op));
+        }
+        let mut outbox = Outbox::open(&temp.0, &config).unwrap();
+        outbox.confirm(snapshot(9)).unwrap();
+        assert_eq!(outbox.confirmed().unwrap().seq, 9);
+        assert_eq!(outbox.first(), Some(&op));
+    }
+
     #[test]
     fn pending_envelope_survives_reopen_until_its_own_acknowledgment() {
-        let dir = std::env::temp_dir().join(format!("tsk-outbox-{}", Uuid::new_v4()));
-        struct Temp(PathBuf);
-        impl Drop for Temp {
-            fn drop(&mut self) {
-                let _ = fs::remove_dir_all(&self.0);
-            }
-        }
-        let _temp = Temp(dir.clone());
+        let temp = Temp::new();
+        let dir = temp.0.clone();
         let config = Config::parse(&super::super::tests::valid()).unwrap();
         let op = Op::local(
             &config.actor,
