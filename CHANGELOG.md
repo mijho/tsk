@@ -22,6 +22,7 @@ first added in the same Unreleased section is not an entry: edit that entry inst
 - In a shared workspace, a task added offline shows as `T~1a2b3c4d` until the server numbers it, and commands accept that label ([online workspace](https://gettsk.sh/docs/storage/#online-workspace)).
 - Rejected shared-workspace writes leave a local notice with the server's reason, even after restarting tsk.
 - Shared task history records replaced field values and flags status changes based on an out-of-date status.
+- The shared workspace starts ready tasks when the server confirms their last prerequisite is done, without launching agents.
 
 ### Changed
 

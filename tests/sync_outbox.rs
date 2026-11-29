@@ -14,6 +14,7 @@ use tiny_http::{Method, Request, Response, Server};
 use tsk_tui::{
     domain::{Intent, Op},
     sync::{authority::Authority, db, tokens},
+    sync_client::SequencedOp,
 };
 use uuid::Uuid;
 
@@ -66,12 +67,8 @@ fn snapshot(server: &Server, authority: &Authority) {
         .unwrap();
 }
 
-fn ops_page(server: &Server, after: i64, ops: &[(i64, Op)], next: Option<i64>) {
+fn ops_page(server: &Server, after: i64, ops: &[SequencedOp], next: Option<i64>) {
     let path = format!("/ops?after={after}&limit=8");
-    let ops: Vec<_> = ops
-        .iter()
-        .map(|(seq, op)| serde_json::json!({ "seq": seq, "op": op }))
-        .collect();
     request(server, &Method::Get, &path)
         .respond(Response::from_string(
             serde_json::json!({ "ops": ops, "next": next }).to_string(),

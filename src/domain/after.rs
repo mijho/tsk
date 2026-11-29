@@ -523,6 +523,21 @@ impl DomainState {
         Ok(())
     }
 
+    /// Apply the server's release list with stable event and revision inputs.
+    pub(crate) fn apply_shared_releases(
+        &mut self,
+        op: &super::Op,
+        releases: impl IntoIterator<Item = (Uuid, u64)>,
+    ) -> Result<(), DomainError> {
+        let seed = Uuid::new_v5(&op.id, b"shared-releases");
+        super::events::with_mutation_inputs(op.at, seed, &op.actor, || {
+            for (task, after) in releases {
+                self.start_released(task, after)?;
+            }
+            Ok(())
+        })
+    }
+
     /// Hold `id`, started just now by [`Self::start_released`], for an agent launch once the save
     /// carrying it lands.
     pub fn hold_launch(&mut self, id: Uuid, after: u64) {

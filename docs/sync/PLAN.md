@@ -48,14 +48,14 @@ call. One op is one undo-entry boundary; a bulk verb is one `Batch` op.
   board remains unavailable in phase 2; T25 connects it to the replica in phase 3
   and verifies that it shows the local notices.
 - **Pull.** `GET /ops?after=N` (or the `/events` stream). Client applies, drops confirmed
-  ops from the outbox, replays the rest. Answer `{"ops": [{"seq", "op"}], "next"}`: at most
+  ops from the outbox, replays the rest. Answer `{"ops": [{"seq", "op", "releases"}], "next"}`: at most
   `limit` (default and cap 500) ops in seq order, `next` the seq to ask after for the
   following page, null on the last. `after` and `limit` are plain digits, once each; an
   `after` past the server's last op answers 409 (the server's store is not the one the
   client synced with).
 - **Snapshot.** `GET /snapshot` for cold start and catch-up: `{"seq", "state"}`, the
-  authority's `DomainState` after op `seq`. Replaying later ops with `sync::authority::accept`
-  (apply, number, prune undo after every op, as the authority does) reaches the
+  authority's `DomainState` after op `seq`. Replaying later ops and their recorded releases
+  (apply, number, apply releases, prune undo after every op) reaches the
   authority's state exactly.
 
 ## Conflict rules
@@ -67,7 +67,7 @@ call. One op is one undo-entry boundary; a bulk verb is one `Batch` op.
 | Status | Op carries `from`. If current ≠ `from`, apply the otherwise valid move and record expected, actual, and resulting status in the paper trail. |
 | `after` | Stored by task id. Numbers are display only. |
 | Create | Server assigns the number. Offline creates show `T~<idprefix>` until confirmed. |
-| Done → release | Decided by the server when the done op lands, never by clients. |
+| Done → release | Server starts eligible ready tasks in the same commit as the done op. Each log row carries the decided releases (`task` UUID and `after` prerequisite number). Offline replay does not decide releases. No host launch. |
 | Delete / restore | Tombstone; restore is an op. |
 | Undo | Per actor: a compensating op for that actor's last op. No shared undo stack. |
 | Dispatch record | Host-tagged. Never interpreted on another host. |
@@ -84,7 +84,7 @@ claim is refused. A stale claim is flagged, never auto-released (human status is
   build and CI matrix pull no server deps. Client HTTP uses `ureq` (blocking); the server
   uses `tiny_http` (blocking, no async runtime). Config is `[server] listen, database`,
   every key required and known; the schema version is SQLite's `user_version`.
-- SQLite (`rusqlite`, bundled). Tables: `ops(seq, op_id UNIQUE, actor, at, body, numbers)`,
+- SQLite (`rusqlite`, bundled). Tables: `ops(seq, op_id UNIQUE, actor, at, body, numbers, releases)`,
   `rejections(op_id, actor, body, reason)`, `projection(seq, state)` (the authority's
   `DomainState`), `counters`, `tokens(hash, actor, scope)`, `meta(protocol_version)`.
 - The server takes no `Undo` or `Dispatch` op, alone or inside a `Transaction`, until
@@ -109,6 +109,8 @@ claim is refused. A stale claim is flagged, never auto-released (human status is
 - Protocol 2 adds shared conflict history. The authority rebuilds its projection from
   the accepted log. Clients replace their cached projection before sending pending
   writes, and refuse a replacement behind their last confirmed sequence.
+- Protocol 3 adds releases to each log row. Migration gives old rows an empty
+  release list so upgrading does not start tasks retroactively.
 - Runs under systemd on the VM. Buffered ingress keeps partial uploads and slow
   readers away from the authority worker. Exe.dev fronts HTTPS; CLI clients can
   use an SSH tunnel. See `deploy/tsk-sync/README.md` for installation, the

@@ -56,6 +56,8 @@ const MIGRATIONS: &[&str] = &[
          scope TEXT NOT NULL CHECK (scope IN ('write', 'read'))
      ) STRICT;
      CREATE INDEX tokens_actor ON tokens (actor);",
+    // v4: old ops released nothing. New ops store the authority's decisions.
+    "ALTER TABLE ops ADD COLUMN releases TEXT NOT NULL DEFAULT '[]';",
 ];
 
 /// The schema version this build writes.

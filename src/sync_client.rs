@@ -15,10 +15,10 @@ use uuid::Uuid;
 use crate::domain::{DomainState, Op, OWNER};
 
 /// The protocol version this server speaks.
-pub const PROTOCOL_VERSION: u32 = 2;
+pub const PROTOCOL_VERSION: u32 = 3;
 
 /// The oldest client protocol this server still answers.
-pub const MIN_PROTOCOL_VERSION: u32 = 2;
+pub const MIN_PROTOCOL_VERSION: u32 = 3;
 
 /// The request header that names the client's protocol version.
 pub const PROTOCOL_HEADER: &str = "X-Tsk-Protocol";
@@ -235,18 +235,44 @@ struct OpsPage {
     next: Option<i64>,
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct SequencedOp {
-    seq: i64,
-    op: Op,
+pub struct SequencedOp {
+    pub seq: i64,
+    pub op: Op,
+    pub releases: Vec<Release>,
 }
 
-/// Apply a confirmed operation exactly as the authority does.
-pub(crate) fn apply_confirmed(state: &mut DomainState, op: &Op) -> Result<(), String> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Release {
+    pub task: Uuid,
+    pub after: u64,
+}
+
+impl SequencedOp {
+    /// Replay the authority's recorded decision, not the client's own.
+    pub(crate) fn replay(&self, state: &mut DomainState) -> Result<(), String> {
+        apply_confirmed_intent(state, &self.op)?;
+        state.take_completed();
+        finish_confirmed(state, &self.op, &self.releases)
+    }
+}
+
+pub(crate) fn apply_confirmed_intent(state: &mut DomainState, op: &Op) -> Result<(), String> {
     state.apply_shared(op).map_err(|error| error.to_string())?;
     state.assign_numbers_for_persistence();
-    state.take_completed();
+    Ok(())
+}
+
+pub(crate) fn finish_confirmed(
+    state: &mut DomainState,
+    op: &Op,
+    releases: &[Release],
+) -> Result<(), String> {
+    state
+        .apply_shared_releases(op, releases.iter().map(|r| (r.task, r.after)))
+        .map_err(|error| error.to_string())?;
     state.take_pending_launches();
     state.clear_merge_bases();
     state.prune_undo_for_persistence();
@@ -358,7 +384,8 @@ impl Client {
                 if row.seq <= snapshot.seq {
                     return Err(ClientError::InvalidResponse);
                 }
-                apply_confirmed(&mut snapshot.state, &row.op).map_err(ClientError::Replay)?;
+                row.replay(&mut snapshot.state)
+                    .map_err(ClientError::Replay)?;
                 if pending == Some(&row.op) {
                     confirmed = Some(row.seq);
                 }

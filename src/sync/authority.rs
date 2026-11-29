@@ -9,6 +9,7 @@ use uuid::Uuid;
 
 use super::db::DbError;
 use crate::domain::{DomainState, Intent, Op, STORE_FORMAT_VERSION};
+use crate::sync_client::{apply_confirmed_intent, finish_confirmed, Release, SequencedOp};
 
 pub use crate::sync_client::OpResult;
 
@@ -55,10 +56,11 @@ impl Authority {
             if page.is_empty() {
                 return Err(DbError::Corrupt("projection leads the accepted log".into()));
             }
-            for (seq, op) in page {
-                accept(&mut state, &op)
-                    .map_err(|reason| DbError::Corrupt(format!("replay op {seq}: {reason}")))?;
-                cursor = seq;
+            for row in page {
+                row.replay(&mut state).map_err(|reason| {
+                    DbError::Corrupt(format!("replay op {}: {reason}", row.seq))
+                })?;
+                cursor = row.seq;
             }
         }
         if cursor != self.seq {
@@ -82,16 +84,24 @@ impl Authority {
     }
 
     /// Accepted ops with `seq` above `after`, oldest first, at most `limit` of them.
-    pub fn ops_after(&self, after: i64, limit: usize) -> Result<Vec<(i64, Op)>, DbError> {
+    pub fn ops_after(&self, after: i64, limit: usize) -> Result<Vec<SequencedOp>, DbError> {
         let mut statement = self
             .db
-            .prepare("SELECT seq, body FROM ops WHERE seq > ?1 ORDER BY seq LIMIT ?2")?;
+            .prepare("SELECT seq, body, releases FROM ops WHERE seq > ?1 ORDER BY seq LIMIT ?2")?;
         let rows = statement.query_map(params![after, limit as i64], |row| {
-            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+            Ok((
+                row.get(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
         })?;
         rows.map(|row| {
-            let (seq, body) = row?;
-            Ok((seq, serde_json::from_str(&body).map_err(DbError::Json)?))
+            let (seq, body, releases) = row?;
+            Ok(SequencedOp {
+                seq,
+                op: serde_json::from_str(&body).map_err(DbError::Json)?,
+                releases: serde_json::from_str(&releases).map_err(DbError::Json)?,
+            })
         })
         .collect()
     }
@@ -135,7 +145,7 @@ impl Authority {
             }
             let mut staged = state.clone();
             let result = match accept(&mut staged, op) {
-                Ok(()) => {
+                Ok(releases) => {
                     let before = numbered(&state);
                     let numbers: BTreeMap<Uuid, u64> = staged
                         .tasks()
@@ -144,14 +154,15 @@ impl Authority {
                         .filter_map(|task| Some((task.id, task.number?)))
                         .collect();
                     transaction.execute(
-                        "INSERT INTO ops (op_id, actor, at, body, numbers)
-                         VALUES (?1, ?2, ?3, ?4, ?5)",
+                        "INSERT INTO ops (op_id, actor, at, body, numbers, releases)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                         params![
                             op.id.to_string(),
                             op.actor,
                             serde_json::to_string(&op.at).map_err(DbError::Json)?,
                             body,
                             serde_json::to_string(&numbers).map_err(DbError::Json)?,
+                            serde_json::to_string(&releases).map_err(DbError::Json)?,
                         ],
                     )?;
                     seq = transaction.last_insert_rowid();
@@ -188,13 +199,11 @@ impl Authority {
     }
 }
 
-/// Land one accepted op on `state` exactly as the authority does: apply it, number what
-/// it created, and keep the state as the store would save it. A client that replays the op
-/// log onto a snapshot with this reaches the authority's state.
+/// Apply an incoming op and decide release on the authoritative state.
 ///
 /// Undo pruning runs after every op, not per batch: that is the one rule a replica can
 /// reproduce. On `Err` the state may be half-applied, so callers apply to a staged copy.
-pub fn accept(state: &mut DomainState, op: &Op) -> Result<(), String> {
+fn accept(state: &mut DomainState, op: &Op) -> Result<Vec<Release>, String> {
     if let Some(reason) = server_refusal(op) {
         return Err(reason.to_string());
     }
@@ -203,7 +212,15 @@ pub fn accept(state: &mut DomainState, op: &Op) -> Result<(), String> {
             .map(|_| key.to_owned())
             .ok_or_else(|| "invalid-project: a shared project needs a canonical UUID".to_owned())
     })?;
-    crate::sync_client::apply_confirmed(state, op)
+    apply_confirmed_intent(state, op)?;
+    let completed = state.take_completed();
+    let releases: Vec<_> = state
+        .released_by(&completed)
+        .into_iter()
+        .map(|(task, after)| Release { task, after })
+        .collect();
+    finish_confirmed(state, op, &releases)?;
+    Ok(releases)
 }
 
 /// Ops the server does not take yet, and why: their server rules come with later tasks.
@@ -357,6 +374,96 @@ mod tests {
     }
 
     #[test]
+    fn two_offline_completions_release_the_waiting_task_once_at_the_authority() {
+        let db = TempDb::new();
+        let mut authority = db.authority();
+        let [left, right, waiting] = [Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4()];
+        let mut child = create(waiting, "waiting");
+        let Intent::Create { after, .. } = &mut child.intent else {
+            unreachable!()
+        };
+        *after = vec![left, right];
+        let set = |actor, task, to| {
+            Op::local(
+                actor,
+                Intent::SetStatus {
+                    task,
+                    from: HumanStatus::Open,
+                    to,
+                    prerequisite_policy: PrerequisitePolicy::NotApplicable,
+                    undo: true,
+                },
+            )
+        };
+        let seed = [
+            create(left, "left"),
+            create(right, "right"),
+            child,
+            set("you", waiting, HumanStatus::Ready),
+        ];
+        assert!(authority
+            .submit("you", &seed)
+            .unwrap()
+            .iter()
+            .all(|op| matches!(op, OpResult::Accepted { .. })));
+        let snapshot = authority.state().clone();
+        let cursor = authority.seq();
+        let mut alice = snapshot.clone();
+        let mut bob = alice.clone();
+        let left_done = set("alice", left, HumanStatus::Done);
+        let right_done = set("bob", right, HumanStatus::Done);
+        alice.apply(&left_done).unwrap();
+        bob.apply(&right_done).unwrap();
+        for replica in [&alice, &bob] {
+            assert_eq!(replica.get(waiting).unwrap().status, HumanStatus::Ready);
+        }
+        assert!(matches!(
+            authority.submit("alice", &[left_done]).unwrap()[0],
+            OpResult::Accepted { .. }
+        ));
+        assert_eq!(
+            authority.state().get(waiting).unwrap().status,
+            HumanStatus::Ready
+        );
+        let accepted = authority
+            .submit("bob", std::slice::from_ref(&right_done))
+            .unwrap();
+        assert!(matches!(accepted[0], OpResult::Accepted { .. }));
+        assert_eq!(authority.submit("bob", &[right_done]).unwrap(), accepted);
+        drop(authority);
+        let authority = db.authority();
+        let page = authority.ops_after(cursor, 10).unwrap();
+        assert_eq!(page.len(), 2);
+        assert!(page[0].releases.is_empty());
+        assert_eq!(
+            page[1].releases,
+            [Release {
+                task: waiting,
+                after: 2
+            }]
+        );
+        for mut replica in [snapshot.clone(), snapshot] {
+            for row in &page {
+                row.replay(&mut replica).unwrap();
+            }
+            assert_eq!(
+                serde_json::to_value(&replica).unwrap(),
+                serde_json::to_value(authority.state()).unwrap(),
+            );
+        }
+        let child = authority.state().get(waiting).unwrap();
+        assert_eq!(child.status, HumanStatus::Started);
+        let releases: Vec<_> = child
+            .history
+            .iter()
+            .filter(|e| e.detail.as_ref().is_some_and(|d| d.after.is_some()))
+            .collect();
+        assert_eq!(releases.len(), 1);
+        assert_eq!(releases[0].by.as_deref(), Some("bob"));
+        assert_eq!(releases[0].detail.as_ref().unwrap().after, Some(2));
+    }
+
+    #[test]
     fn concurrent_status_writes_keep_a_conflict_on_the_shared_paper_trail() {
         let db = TempDb::new();
         let mut authority = db.authority();
@@ -380,8 +487,8 @@ mod tests {
         assert!(matches!(first[0], OpResult::Accepted { seq: 3, .. }));
         assert_eq!(authority.submit("alice", &[stale]).unwrap(), first);
         let mut replica = base;
-        for (_, op) in authority.ops_after(1, 10).unwrap() {
-            crate::sync_client::apply_confirmed(&mut replica, &op).unwrap();
+        for row in authority.ops_after(1, 10).unwrap() {
+            row.replay(&mut replica).unwrap();
         }
         let mut old = serde_json::to_value(authority.state()).unwrap();
         old["format_version"] = 19.into();
@@ -482,8 +589,8 @@ mod tests {
                 OpResult::Accepted { .. }
             ));
         }
-        for (_, op) in authority.ops_after(1, 10).unwrap() {
-            crate::sync_client::apply_confirmed(&mut replica, &op).unwrap();
+        for row in authority.ops_after(1, 10).unwrap() {
+            row.replay(&mut replica).unwrap();
         }
         assert_eq!(
             serde_json::to_value(&replica).unwrap(),
@@ -715,7 +822,7 @@ mod tests {
         assert_eq!(authority.submit("you", &[op]).unwrap(), first);
     }
 
-    /// A client that takes the snapshot, then replays the ops after its seq with [`accept`],
+    /// A client that takes the snapshot, then replays the ops after its seq,
     /// reaches the authority's state exactly; pages come in seq order.
     #[test]
     fn a_snapshot_plus_the_ops_after_it_replays_to_the_authority_state() {
@@ -752,11 +859,11 @@ mod tests {
         assert_eq!(authority.seq(), 6);
 
         let page = authority.ops_after(snapshot_seq, 2).unwrap();
-        assert_eq!(page.iter().map(|(seq, _)| *seq).collect::<Vec<_>>(), [4, 5]);
+        assert_eq!(page.iter().map(|row| row.seq).collect::<Vec<_>>(), [4, 5]);
         let rest = authority.ops_after(5, 2).unwrap();
-        assert_eq!(rest.iter().map(|(seq, _)| *seq).collect::<Vec<_>>(), [6]);
-        for (_, op) in page.iter().chain(&rest) {
-            accept(&mut replica, op).unwrap();
+        assert_eq!(rest.iter().map(|row| row.seq).collect::<Vec<_>>(), [6]);
+        for row in page.iter().chain(&rest) {
+            row.replay(&mut replica).unwrap();
         }
         assert_eq!(
             serde_json::to_value(&replica).unwrap(),
