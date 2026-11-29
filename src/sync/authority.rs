@@ -423,11 +423,11 @@ mod tests {
                 actor,
                 Intent::EditTask {
                     task,
-                    patch: TaskPatch {
+                    patch: Box::new(TaskPatch {
                         title: Some(title.into()),
                         notes,
                         ..TaskPatch::default()
-                    },
+                    }),
                 },
             )
         };
