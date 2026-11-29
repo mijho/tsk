@@ -303,7 +303,7 @@ fn method_not_allowed(allow: &'static str) -> Reply {
 
 #[cfg(test)]
 mod tests {
-    use std::io::Write;
+    use std::io::{BufRead, BufReader, Write};
 
     use super::*;
     use crate::domain::{Intent, ProvenanceOrigin, TaskScope};
@@ -346,6 +346,72 @@ mod tests {
             .map(|(_, body)| body.to_string())
             .unwrap_or_default();
         (status, body)
+    }
+
+    #[test]
+    fn event_stream_catches_up_and_resumes_without_blocking_writes() {
+        fn connect(
+            addr: SocketAddr,
+            token: &str,
+            last_id: Option<i64>,
+        ) -> BufReader<std::net::TcpStream> {
+            let mut socket = std::net::TcpStream::connect(addr).unwrap();
+            socket
+                .set_read_timeout(Some(std::time::Duration::from_secs(3)))
+                .unwrap();
+            let last = last_id.map_or_else(String::new, |id| format!("Last-Event-ID: {id}\r\n"));
+            write!(socket, "GET /events?after=0 HTTP/1.1\r\nHost: tsk\r\nAuthorization: Bearer {token}\r\nX-Tsk-Protocol: 5\r\n{last}\r\n").unwrap();
+            let mut response = BufReader::new(socket);
+            let mut line = String::new();
+            response.read_line(&mut line).unwrap();
+            assert!(line.starts_with("HTTP/1.1 200 "), "{line:?}");
+            loop {
+                line.clear();
+                assert_ne!(response.read_line(&mut line).unwrap(), 0);
+                if line == "\r\n" {
+                    break;
+                }
+            }
+            response
+        }
+
+        fn frame(response: &mut impl BufRead) -> String {
+            let mut line = String::new();
+            response.read_line(&mut line).unwrap();
+            let size = usize::from_str_radix(line.trim_end(), 16).unwrap();
+            let mut bytes = vec![0; size + 2];
+            response.read_exact(&mut bytes).unwrap();
+            assert_eq!(&bytes[size..], b"\r\n");
+            String::from_utf8(bytes[..size].to_vec()).unwrap()
+        }
+
+        let mut db = rusqlite::Connection::open_in_memory().unwrap();
+        super::super::db::migrate(&mut db).unwrap();
+        let token = super::super::tokens::add_owner(&db).unwrap();
+        let mut authority = Authority::load(db).unwrap();
+        let op = |name: &str| Op::local("you", Intent::HideAssignee { name: name.into() });
+        authority.submit("you", &[op("before")]).unwrap();
+        let mut server = SyncServer::bind("127.0.0.1:0".parse().unwrap(), authority).unwrap();
+        let addr = server.local_addr();
+        let serving = std::thread::spawn(move || {
+            for _ in 0..4 {
+                server.serve_one().unwrap();
+            }
+        });
+        let mut first = connect(addr, &token, None);
+        assert_eq!(frame(&mut first), ": connected\n\n");
+        assert_eq!(frame(&mut first), "id: 1\nevent: cursor\ndata: 1\n\n");
+        let mut resumed = connect(addr, &token, Some(1));
+        assert_eq!(frame(&mut resumed), ": connected\n\n");
+        let body = serde_json::json!({ "ops": [op("after")] }).to_string();
+        assert_eq!(request(addr, Some(&token), "POST", "/ops", &body).0, 200);
+        assert_eq!(frame(&mut first), "id: 2\nevent: cursor\ndata: 2\n\n");
+        assert_eq!(frame(&mut resumed), "id: 2\nevent: cursor\ndata: 2\n\n");
+        assert_eq!(
+            request(addr, Some(&token), "GET", "/events?after=3", "").0,
+            409
+        );
+        serving.join().unwrap();
     }
 
     #[test]
