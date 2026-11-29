@@ -23,6 +23,7 @@ first added in the same Unreleased section is not an entry: edit that entry inst
 - Rejected shared-workspace writes leave a local notice with the server's reason, even after restarting tsk.
 - Shared task history records replaced field values and flags status changes based on an out-of-date status.
 - The shared workspace starts ready tasks when the server confirms their last prerequisite is done, without launching agents.
+- The shared server supports per-actor undo and refuses to reverse stale changes.
 
 ### Changed
 

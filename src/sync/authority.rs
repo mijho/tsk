@@ -169,7 +169,6 @@ impl Authority {
             };
             let result = match applied {
                 Ok(releases) => {
-                    staged.prune_undo_for_persistence();
                     let mut entries = staged.take_undo_entries();
                     let inverse = if undo.is_some() {
                         None
@@ -864,7 +863,6 @@ mod tests {
         );
     }
 
-    /// Unsupported actions are refused, never logged.
     #[test]
     fn undo_refuses_to_overwrite_another_actors_change() {
         let db = TempDb::new();
@@ -902,6 +900,39 @@ mod tests {
         assert_eq!(
             authority.state().get(task).unwrap().status,
             HumanStatus::Done
+        );
+    }
+
+    #[test]
+    fn undo_reverses_a_transaction_that_edits_one_task_twice() {
+        let db = TempDb::new();
+        let mut authority = db.authority();
+        let task = Uuid::new_v4();
+        authority.submit("you", &[create(task, "shared")]).unwrap();
+        let set = |from, to| Intent::SetStatus {
+            task,
+            from,
+            to,
+            prerequisite_policy: PrerequisitePolicy::NotApplicable,
+            undo: true,
+        };
+        let batch = Op::local(
+            "alice",
+            Intent::Transaction {
+                intents: vec![
+                    set(HumanStatus::Open, HumanStatus::Ready),
+                    set(HumanStatus::Ready, HumanStatus::Done),
+                ],
+            },
+        );
+        authority.submit("alice", &[batch]).unwrap();
+        let result = authority
+            .submit("alice", &[Op::local("alice", Intent::Undo)])
+            .unwrap();
+        assert!(matches!(result[0], OpResult::Accepted { .. }), "{result:?}");
+        assert_eq!(
+            authority.state().get(task).unwrap().status,
+            HumanStatus::Open
         );
     }
 

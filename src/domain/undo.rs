@@ -332,7 +332,10 @@ impl DomainState {
 
     /// Apply only the inverse named by the authority, never this replica's stack.
     pub(crate) fn compensate(&mut self, op: &super::Op, inverse: UndoEntry) -> Result<(), String> {
-        for (id, expected) in inverse.targets() {
+        // A transaction can edit the same task more than once. Only its final
+        // recorded revision can be current before reversing the whole batch.
+        let revisions: std::collections::BTreeMap<_, _> = inverse.targets().into_iter().collect();
+        for (id, expected) in revisions {
             if self.get(id).is_none_or(|task| task.revision != expected) {
                 return Err(format!("stale-undo: task {id} changed since that action"));
             }
