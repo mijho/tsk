@@ -42,9 +42,11 @@ call. One op is one undo-entry boundary; a bulk verb is one `Batch` op.
   (same id, actor, body) gets its stored result; an id reused for anything else is
   rejected `op-id-reused`. A batch commits as one SQLite transaction with the projection.
 - **Rejections.** The client atomically removes a refused write from its outbox and
-  records a local notice with its id and reason. Notices are projected as desk notice
-  rows, not sent to the authority. The CLI reports the new refusal as exit 3 and
-  displays saved notices separately from its task output.
+  records a local notice with its id and reason (T18). The CLI reports the new refusal
+  as exit 3 and displays saved notices separately from its task output. The replica
+  includes them as desk notice rows without sending them to the authority. The online
+  board remains unavailable in phase 2; T25 connects it to the replica in phase 3
+  and verifies that it shows the local notices.
 - **Pull.** `GET /ops?after=N` (or the `/events` stream). Client applies, drops confirmed
   ops from the outbox, replays the rest. Answer `{"ops": [{"seq", "op"}], "next"}`: at most
   `limit` (default and cap 500) ops in seq order, `next` the seq to ask after for the
