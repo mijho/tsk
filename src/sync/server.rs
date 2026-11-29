@@ -1,4 +1,4 @@
-//! The HTTP side of `tsk-sync`: `GET /health` and `POST /ops`.
+//! The HTTP side of `tsk-sync`.
 
 use std::io::Read;
 use std::net::SocketAddr;
@@ -7,7 +7,8 @@ use serde::Deserialize;
 use tiny_http::{Header, Method, Request, Response, Server};
 
 use super::authority::Authority;
-use super::tokens::Scope;
+use super::events::Events;
+use super::tokens::{Grant, Scope};
 use crate::domain::Op;
 
 /// The largest `POST /ops` body the server reads.
@@ -29,6 +30,7 @@ type Reply = Response<std::io::Cursor<Vec<u8>>>;
 pub struct SyncServer {
     http: Server,
     authority: Authority,
+    events: Events,
 }
 
 impl SyncServer {
@@ -37,7 +39,12 @@ impl SyncServer {
         let http = Server::http(listen).map_err(|error| {
             std::io::Error::other(format!("cannot listen on {listen}: {error}"))
         })?;
-        Ok(Self { http, authority })
+        let events = Events::new(authority.seq());
+        Ok(Self {
+            http,
+            authority,
+            events,
+        })
     }
 
     /// The address actually bound.
@@ -58,7 +65,14 @@ impl SyncServer {
     /// Answer one request. A client that hung up before its answer is logged, not fatal.
     pub fn serve_one(&mut self) -> std::io::Result<()> {
         let mut request = self.http.recv()?;
-        let reply = self.respond(&mut request);
+        let reply = if request.url() == "/events" || request.url().starts_with("/events?") {
+            match self.event_subscription(&request) {
+                Ok(after) => return self.events.stream(request, after),
+                Err(reply) => reply,
+            }
+        } else {
+            self.respond(&mut request)
+        };
         let (method, url) = (request.method().clone(), request.url().to_string());
         if let Err(error) = request.respond(reply) {
             eprintln!("tsk-sync: could not answer {method} {url}: {error}");
@@ -87,17 +101,9 @@ impl SyncServer {
 
     /// Every endpoint but `/health` needs a bearer token; pushing needs write scope.
     fn authorized(&mut self, request: &mut Request) -> Reply {
-        if let Err(refusal) = protocol(request) {
-            return refusal;
-        }
-        let token = match bearer(request) {
-            Ok(token) => token,
+        let grant = match self.grant(request) {
+            Ok(grant) => grant,
             Err(refusal) => return refusal,
-        };
-        let grant = match self.authority.grant(&token) {
-            Ok(Some(grant)) => grant,
-            Ok(None) => return text(401, "that token is not one this server issued"),
-            Err(error) => return failed(&error),
         };
         match (request.method(), request.url()) {
             (Method::Post, "/ops") if grant.scope != Scope::Write => text(
@@ -120,6 +126,37 @@ impl SyncServer {
         }
     }
 
+    fn grant(&self, request: &Request) -> Result<Grant, Reply> {
+        protocol(request)?;
+        let token = bearer(request)?;
+        self.authority
+            .grant(&token)
+            .map_err(|error| failed(&error))?
+            .ok_or_else(|| text(401, "that token is not one this server issued"))
+    }
+
+    fn event_subscription(&self, request: &Request) -> Result<i64, Reply> {
+        self.grant(request)?;
+        if request.method() != &Method::Get {
+            return Err(method_not_allowed("GET"));
+        }
+        if (request.http_version().0, request.http_version().1) != (1, 1) {
+            return Err(text(
+                505,
+                "the event stream requires HTTP/1.1 at the authority",
+            ));
+        }
+        let seq = self.authority.seq();
+        let after = event_after(request, seq).map_err(|reason| text(400, reason))?;
+        if after > seq {
+            return Err(cursor_ahead(after, seq));
+        }
+        if self.events.is_full() {
+            return Err(text(503, "too many open event streams"));
+        }
+        Ok(after)
+    }
+
     /// `GET /ops?after=N&limit=M`: accepted ops after `seq` N in order; `next` is the seq to
     /// ask after for the following page, absent on the last one.
     fn get_ops(&self, url: &str) -> Reply {
@@ -129,14 +166,7 @@ impl SyncServer {
         };
         if after > self.authority.seq() {
             // A client past the server's log means the server's store was reset or lost.
-            return text(
-                409,
-                &format!(
-                    "after {after} is past this server's last op {}: its store is not the one \
-                     you synced with",
-                    self.authority.seq()
-                ),
-            );
+            return cursor_ahead(after, self.authority.seq());
         }
         // One row past the page says whether another page follows.
         match self.authority.ops_after(after, limit + 1) {
@@ -171,10 +201,48 @@ impl SyncServer {
             Err(error) => return text(400, &format!("not an ops batch: {error}")),
         };
         match self.authority.submit(actor, &parsed.ops) {
-            Ok(results) => json(200, serde_json::json!({ "results": results })),
+            Ok(results) => {
+                self.events.publish(self.authority.seq());
+                json(200, serde_json::json!({ "results": results }))
+            }
             Err(error) => failed(&error),
         }
     }
+}
+
+fn cursor_ahead(after: i64, seq: i64) -> Reply {
+    text(
+        409,
+        &format!("after {after} is past this server's last op {seq}: its store is not the one you synced with"),
+    )
+}
+
+fn event_after(request: &Request, current: i64) -> Result<i64, &'static str> {
+    let parse = |value: &str| {
+        if !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()) {
+            value.parse::<i64>().ok()
+        } else {
+            None
+        }
+    };
+    let after = match request.url().split_once('?') {
+        None => current,
+        Some((_, query)) => query
+            .strip_prefix("after=")
+            .and_then(parse)
+            .ok_or("use /events?after=N with a whole-number cursor")?,
+    };
+    let mut ids = request
+        .headers()
+        .iter()
+        .filter(|header| header.field.equiv("Last-Event-ID"));
+    let Some(id) = ids.next() else {
+        return Ok(after);
+    };
+    if ids.next().is_some() {
+        return Err("send only one Last-Event-ID header");
+    }
+    parse(id.value.as_str().trim()).ok_or("Last-Event-ID must be a whole-number cursor")
 }
 
 fn json(status: u16, body: serde_json::Value) -> Reply {
@@ -388,20 +456,21 @@ mod tests {
         let mut db = rusqlite::Connection::open_in_memory().unwrap();
         super::super::db::migrate(&mut db).unwrap();
         let token = super::super::tokens::add_owner(&db).unwrap();
+        let reader = super::super::tokens::add(&db, "reader", Scope::Read).unwrap();
         let mut authority = Authority::load(db).unwrap();
         let op = |name: &str| Op::local("you", Intent::HideAssignee { name: name.into() });
         authority.submit("you", &[op("before")]).unwrap();
         let mut server = SyncServer::bind("127.0.0.1:0".parse().unwrap(), authority).unwrap();
         let addr = server.local_addr();
         let serving = std::thread::spawn(move || {
-            for _ in 0..4 {
+            for _ in 0..7 {
                 server.serve_one().unwrap();
             }
         });
         let mut first = connect(addr, &token, None);
         assert_eq!(frame(&mut first), ": connected\n\n");
         assert_eq!(frame(&mut first), "id: 1\nevent: cursor\ndata: 1\n\n");
-        let mut resumed = connect(addr, &token, Some(1));
+        let mut resumed = connect(addr, &reader, Some(1));
         assert_eq!(frame(&mut resumed), ": connected\n\n");
         let body = serde_json::json!({ "ops": [op("after")] }).to_string();
         assert_eq!(request(addr, Some(&token), "POST", "/ops", &body).0, 200);
@@ -411,6 +480,12 @@ mod tests {
             request(addr, Some(&token), "GET", "/events?after=3", "").0,
             409
         );
+        assert_eq!(request(addr, None, "GET", "/events", "").0, 401);
+        assert_eq!(
+            request(addr, Some(&reader), "GET", "/events?after=-1", "").0,
+            400
+        );
+        assert_eq!(request(addr, Some(&reader), "DELETE", "/events", "").0, 405);
         serving.join().unwrap();
     }
 

@@ -4,6 +4,7 @@
 pub mod authority;
 pub mod config;
 pub mod db;
+mod events;
 pub mod server;
 pub mod tokens;
 

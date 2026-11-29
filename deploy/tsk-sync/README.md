@@ -10,6 +10,7 @@ This setup runs a fresh workspace. It does not read or migrate an existing `tsk.
 3. Reload systemd and enable `tsk-sync-proxy.service` and `tsk-sync-backup.timer`.
    The proxy starts the authority. Route HTTPS to port 8787, not 17878.
    Nginx buffers complete requests before passing them to the single authority worker.
+   Keep response buffering off for `/events`. Its upstream connection uses HTTP/1.1.
 4. Issue each client's token as the `tsk-sync` service user. Store it in the client's
    private `sync.toml`. Leave port 8000 and the stable board alone.
 

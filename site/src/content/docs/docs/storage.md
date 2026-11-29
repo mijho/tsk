@@ -75,6 +75,8 @@ token = "replace-with-your-token"
 
 Keep `sync.toml` private and out of version control. To use local mode, select a state directory without it.
 
+Clients can subscribe to the shared server's `/events` stream to hear when new changes are ready to fetch. The CLI and terminal board do not subscribe yet.
+
 ## Configuration
 
 `config.toml` in the state directory holds agent profiles, project settings, the worktree location, the merge method, board defaults, and [backup targets](#settings).

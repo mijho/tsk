@@ -47,12 +47,19 @@ call. One op is one undo-entry boundary; a bulk verb is one `Batch` op.
   includes them as desk notice rows without sending them to the authority. The online
   board remains unavailable in phase 2; T25 connects it to the replica in phase 3
   and verifies that it shows the local notices.
-- **Pull.** `GET /ops?after=N` (or the `/events` stream). Client applies, drops confirmed
+- **Pull.** `GET /ops?after=N`. Client applies, drops confirmed
   ops from the outbox, replays the rest. Answer `{"ops": [{"seq", "op", "releases"}], "next"}`: at most
   `limit` (default and cap 500) ops in seq order, `next` the seq to ask after for the
   following page, null on the last. `after` and `limit` are plain digits, once each; an
   `after` past the server's last op answers 409 (the server's store is not the one the
   client synced with).
+- **Notifications.** `GET /events?after=N` sends SSE `cursor` events with the latest
+  committed sequence as `id` and `data`. Fetch the missing rows via `/ops`; one event
+  can cover several rows. Omit `after` to watch from the current cursor. On reconnect
+  `Last-Event-ID` overrides `after`; a cursor ahead of the server answers 409.
+  The stream uses the same bearer and protocol headers as `/ops`. Idle streams send
+  keepalive comments. The authority accepts up to 32 concurrent streams and does not
+  wait for their readers before committing writes.
 - **Snapshot.** `GET /snapshot` for cold start and catch-up: `{"seq", "state"}`, the
   authority's `DomainState` after op `seq`. Replaying later ops and their recorded releases
   (apply, number, apply releases, prune undo after every op) reaches the

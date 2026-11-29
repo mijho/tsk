@@ -25,6 +25,7 @@ first added in the same Unreleased section is not an entry: edit that entry inst
 - The shared workspace starts ready tasks when the server confirms their last prerequisite is done, without launching agents.
 - The shared server supports per-actor undo and refuses to reverse stale changes.
 - The shared server stores host-tagged dispatch records. The online CLI ignores records for other hosts and does not launch agents.
+- The shared server offers a resumable event stream so clients can hear about new changes without polling.
 
 ### Changed
 
