@@ -284,6 +284,19 @@ impl UndoEntry {
         }
     }
 
+    fn reverse_shared(self, state: &mut DomainState) -> Result<(), String> {
+        if let Self::Batch { entries } = self {
+            for entry in entries.into_iter().rev() {
+                entry.reverse_shared(state)?;
+            }
+            return Ok(());
+        }
+        if !state.name_leaf_is_live(&self) {
+            return Err("stale-undo: a name or project title changed since that action".into());
+        }
+        self.reverse(state).map_err(|error| error.to_string())
+    }
+
     fn reverse(self, state: &mut DomainState) -> Result<(), DomainError> {
         match self {
             UndoEntry::SoftDelete { id, .. } => state.restore(id),
@@ -340,15 +353,13 @@ impl DomainState {
                 return Err(format!("stale-undo: task {id} changed since that action"));
             }
         }
-        if inverse
-            .leaf_entries()
-            .iter()
-            .any(|leaf| !self.name_leaf_is_live(leaf))
-        {
-            return Err("stale-undo: a name or project title changed since that action".into());
-        }
-        super::events::with_mutation_inputs(op.at, op.id, &op.actor, || inverse.reverse(self))
-            .map_err(|error| error.to_string())
+        // Each name guard sees the state left by the later leaves it just reversed.
+        let mut staged = self.clone();
+        super::events::with_mutation_inputs(op.at, op.id, &op.actor, || {
+            inverse.reverse_shared(&mut staged)
+        })?;
+        *self = staged;
+        Ok(())
     }
 
     /// True when `entry` is the top of the undo stack and every task it targets is still at
