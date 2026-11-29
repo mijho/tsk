@@ -107,7 +107,8 @@ claim is refused. A stale claim is flagged, never auto-released (human status is
   higher-than-server value answers 426 `{"error", "client", "minimum", "server"}`, before
   the token is checked. `/health` reports `protocol_version` and `min_protocol_version`.
 - Protocol 2 adds shared conflict history. The authority rebuilds its projection from
-  the accepted log. Clients fetch a fresh projection without dropping pending writes.
+  the accepted log. Clients replace their cached projection before sending pending
+  writes, and refuse a replacement behind their last confirmed sequence.
 - Runs under systemd on the VM. Buffered ingress keeps partial uploads and slow
   readers away from the authority worker. Exe.dev fronts HTTPS; CLI clients can
   use an SSH tunnel. See `deploy/tsk-sync/README.md` for installation, the

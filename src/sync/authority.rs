@@ -470,16 +470,30 @@ mod tests {
             ("bob", Some("2027-01-02")),
             ("alice", None),
         ] {
-            let op = Op::local(actor, Intent::SetDue { task, due: due.map(str::to_owned) });
-            assert!(matches!(authority.submit(actor, &[op]).unwrap()[0], OpResult::Accepted { .. }));
+            let op = Op::local(
+                actor,
+                Intent::SetDue {
+                    task,
+                    due: due.map(str::to_owned),
+                },
+            );
+            assert!(matches!(
+                authority.submit(actor, &[op]).unwrap()[0],
+                OpResult::Accepted { .. }
+            ));
         }
         for (_, op) in authority.ops_after(1, 10).unwrap() {
             crate::sync_client::apply_confirmed(&mut replica, &op).unwrap();
         }
-        assert_eq!(serde_json::to_value(&replica).unwrap(), serde_json::to_value(authority.state()).unwrap());
+        assert_eq!(
+            serde_json::to_value(&replica).unwrap(),
+            serde_json::to_value(authority.state()).unwrap()
+        );
         let task = replica.get(task).unwrap();
         assert_eq!(task.due, None);
-        let previous: Vec<_> = task.history.iter()
+        let previous: Vec<_> = task
+            .history
+            .iter()
             .filter(|event| event.kind == TaskEventKind::SyncFieldsReplaced)
             .map(|event| event.detail.as_ref().unwrap().replaced[&SharedField::Due].as_deref())
             .collect();

@@ -54,7 +54,7 @@ impl Outbox {
         let lock = fsperm::open_lock_file(&dir.join("sync-outbox.lock"))?;
         lock.lock()?;
         let endpoint = config.endpoint.to_string();
-        let mut document = match fs::read(dir.join(FILE)) {
+        let document = match fs::read(dir.join(FILE)) {
             Ok(bytes) => serde_json::from_slice::<Document>(&bytes).map_err(io::Error::other)?,
             Err(error) if error.kind() == io::ErrorKind::NotFound => Document {
                 version: VERSION,
@@ -83,15 +83,7 @@ impl Outbox {
                 "sync outbox contains an operation by another actor",
             ));
         }
-        // Protocol 2 rebuilds shared history. Do not replay it on a stale v19
-        // base, but keep pending envelopes intact for the first fresh snapshot.
-        if document
-            .confirmed
-            .as_ref()
-            .is_some_and(|s| s.state.format_version() == 19)
-        {
-            document.confirmed = None;
-        }
+
         Ok(Self {
             _lock: lock,
             dir: dir.into(),
@@ -104,7 +96,12 @@ impl Outbox {
     }
 
     pub(crate) fn confirmed(&self) -> Option<&Snapshot> {
-        self.document.confirmed.as_ref()
+        // Protocol 2 rebuilds shared history. Keep the v19 cursor as a floor,
+        // but require a fresh snapshot before replay or push.
+        self.document
+            .confirmed
+            .as_ref()
+            .filter(|snapshot| snapshot.state.format_version() != 19)
     }
 
     pub(crate) fn confirm(&mut self, snapshot: Snapshot) -> io::Result<()> {
@@ -130,9 +127,8 @@ impl Outbox {
 
     pub(crate) fn projection(&self, config: &Config) -> Result<DomainState, String> {
         let mut snapshot = self
-            .document
-            .confirmed
-            .clone()
+            .confirmed()
+            .cloned()
             .ok_or("sync authority unavailable and no confirmed snapshot is cached")?;
         self.check_snapshot(&snapshot)
             .map_err(|error| error.to_string())?;
@@ -238,8 +234,16 @@ mod tests {
     fn upgrade_preserves_the_cursor_floor_and_pending_envelope() {
         let temp = Temp::new();
         let config = Config::parse(&super::super::tests::valid()).unwrap();
-        let op = Op::local(&config.actor, Intent::HideAssignee { name: "example".into() });
-        let snapshot = |seq| Snapshot { seq, state: DomainState::new() };
+        let op = Op::local(
+            &config.actor,
+            Intent::HideAssignee {
+                name: "example".into(),
+            },
+        );
+        let snapshot = |seq| Snapshot {
+            seq,
+            state: DomainState::new(),
+        };
         {
             let mut outbox = Outbox::open(&temp.0, &config).unwrap();
             let mut old = serde_json::to_value(snapshot(9)).unwrap();
@@ -249,8 +253,15 @@ mod tests {
         }
         for _ in 0..2 {
             let mut outbox = Outbox::open(&temp.0, &config).unwrap();
-            assert!(outbox.confirmed().is_none(), "v19 must not be a replay base");
-            assert!(outbox.confirm(snapshot(8)).unwrap_err().to_string().contains("moved backwards"));
+            assert!(
+                outbox.confirmed().is_none(),
+                "v19 must not be a replay base"
+            );
+            assert!(outbox
+                .confirm(snapshot(8))
+                .unwrap_err()
+                .to_string()
+                .contains("moved backwards"));
             assert_eq!(outbox.first(), Some(&op));
         }
         let mut outbox = Outbox::open(&temp.0, &config).unwrap();

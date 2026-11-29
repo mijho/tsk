@@ -642,6 +642,10 @@ impl DomainState {
                 fields = vec![SharedField::Base];
                 tasks
             }
+            Intent::SetDue { task, .. } => {
+                fields = vec![SharedField::Due];
+                std::slice::from_ref(task)
+            }
             _ => return Vec::new(),
         };
         ids.iter()
