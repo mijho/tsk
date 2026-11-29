@@ -75,9 +75,7 @@ fn refresh(config: &Config, client: &Client, outbox: &mut Outbox) -> Result<Doma
     match client.pull(outbox.confirmed(), outbox.first()) {
         Ok((snapshot, Some(_))) => {
             let id = outbox.first().expect("pull matched the head").id;
-            outbox
-                .acknowledge(id, Some(snapshot))
-                .map_err(outbox_error)?;
+            outbox.acknowledge(id, snapshot).map_err(outbox_error)?;
         }
         Ok((snapshot, None)) => outbox.confirm(snapshot).map_err(outbox_error)?,
         Err(ClientError::Transport) => {}
@@ -124,14 +122,13 @@ fn flush(client: &Client, outbox: &mut Outbox) -> Result<Option<Numbers>, String
                         "authority log did not confirm operation {id} at sequence {seq}"
                     ));
                 }
-                outbox
-                    .acknowledge(id, Some(snapshot))
-                    .map_err(outbox_error)?;
+                outbox.acknowledge(id, snapshot).map_err(outbox_error)?;
                 assigned.extend(numbers);
             }
             OpResult::Rejected { reason, .. } => {
-                outbox.acknowledge(id, None).map_err(outbox_error)?;
-                return Err(format!("authority refused operation {id}: {reason}"));
+                let message = format!("authority refused operation {id}: {reason}");
+                outbox.reject(id, reason).map_err(outbox_error)?;
+                return Err(message);
             }
         }
     }

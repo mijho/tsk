@@ -41,6 +41,10 @@ call. One op is one undo-entry boundary; a bulk verb is one `Batch` op.
   {task id: number}} | {"status": "rejected", "op_id", "reason"}]}` in order. A resent op
   (same id, actor, body) gets its stored result; an id reused for anything else is
   rejected `op-id-reused`. A batch commits as one SQLite transaction with the projection.
+- **Rejections.** The client atomically removes a refused write from its outbox and
+  records a local notice with its id and reason. Notices are projected as desk notice
+  rows, not sent to the authority. The CLI reports the new refusal as exit 3 and
+  displays saved notices separately from its task output.
 - **Pull.** `GET /ops?after=N` (or the `/events` stream). Client applies, drops confirmed
   ops from the outbox, replays the rest. Answer `{"ops": [{"seq", "op"}], "next"}`: at most
   `limit` (default and cap 500) ops in seq order, `next` the seq to ask after for the

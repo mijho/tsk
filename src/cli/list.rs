@@ -133,6 +133,7 @@ pub(crate) struct DirectTaskDetails {
 #[derive(Debug)]
 pub struct ListResult {
     pub(crate) rows: Vec<ListRow>,
+    pub(crate) sync_notices: Vec<String>,
     pub(crate) view: ListView,
     pub(crate) include_scope: bool,
     /// The grouping the rows carry labels for; rows drop that dimension.
@@ -418,10 +419,35 @@ fn parse_sort(value: &str) -> Result<SortBy, String> {
 }
 
 /// Load tasks in the requested scope and view, ordered by their displayed status groups.
-pub fn run(input: ListInput) -> Result<ListResult, ListError> {
-    let store = TaskStore::new(input.state_dir.unwrap_or_else(default_state_dir));
+pub fn run(mut input: ListInput) -> Result<ListResult, ListError> {
+    let store = TaskStore::new(input.state_dir.take().unwrap_or_else(default_state_dir));
     let (domain, trash) = super::online::load(&store, input.deleted && input.task.is_none())
         .map_err(ListError::Store)?;
+    let mut result = select(&input, &domain, trash)?;
+    result.sync_notices = domain
+        .tasks()
+        .iter()
+        .filter(|task| {
+            task.notice
+                .as_ref()
+                .is_some_and(|notice| notice.catalog_id.starts_with("sync-rejection:"))
+        })
+        .map(|task| {
+            format!(
+                "{}: {}",
+                task.title,
+                task.notes.as_deref().unwrap_or_default()
+            )
+        })
+        .collect();
+    Ok(result)
+}
+
+fn select(
+    input: &ListInput,
+    domain: &DomainState,
+    trash: Vec<crate::store::TrashLine>,
+) -> Result<ListResult, ListError> {
     if let Some(task_address) = input.task {
         // Single-task listing ignores cwd and filters, and includes complete readable detail.
         let task = domain
@@ -437,7 +463,8 @@ pub fn run(input: ListInput) -> Result<ListResult, ListError> {
             ListView::Open
         };
         return Ok(ListResult {
-            rows: vec![row_for(task, &domain)],
+            rows: vec![row_for(task, domain)],
+            sync_notices: Vec::new(),
             view,
             include_scope: false,
             group: GroupBy::None,
@@ -456,7 +483,7 @@ pub fn run(input: ListInput) -> Result<ListResult, ListError> {
     let scope = match (input.all, input.project.as_deref()) {
         (true, _) => None,
         (false, Some(project)) => Some(TaskScope::Project {
-            path: resolve_permissive_project_path(project, &domain, Some(&snapshot_from_env()))
+            path: resolve_permissive_project_path(project, domain, Some(&snapshot_from_env()))
                 .map_err(|error| ListError::UnknownProject(error.message(project)))?,
         }),
         (false, None) if input.global => Some(TaskScope::Global),
@@ -481,7 +508,7 @@ pub fn run(input: ListInput) -> Result<ListResult, ListError> {
     if view == ListView::Deleted {
         return deleted_rows(
             trash,
-            &domain,
+            domain,
             &scope,
             &thread_filter,
             input.assignee.as_deref(),
@@ -566,7 +593,7 @@ pub fn run(input: ListInput) -> Result<ListResult, ListError> {
     let rows = arranged
         .into_iter()
         .map(|(group, task)| {
-            let mut row = row_for(task, &domain);
+            let mut row = row_for(task, domain);
             row.group = group;
             if view == ListView::Archived {
                 // "archived" wins over "project archived".
@@ -581,6 +608,7 @@ pub fn run(input: ListInput) -> Result<ListResult, ListError> {
         .collect::<Vec<_>>();
     Ok(ListResult {
         rows,
+        sync_notices: Vec::new(),
         view,
         include_scope: input.all,
         group,
@@ -633,6 +661,7 @@ fn deleted_rows(
     dated.sort_by(|(left, _), (right, _)| right.cmp(left));
     Ok(ListResult {
         rows: dated.into_iter().map(|(_, row)| row).collect(),
+        sync_notices: Vec::new(),
         view: ListView::Deleted,
         include_scope,
         group: GroupBy::None,

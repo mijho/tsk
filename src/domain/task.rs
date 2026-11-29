@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use super::events::{mutation_id, mutation_time};
+use super::events::{mutation_id, mutation_time, with_mutation_inputs};
 use super::{
     block_text, current_actor, Block, BlockDraft, BlockField, BlockKey, BlockKind, BlockOn,
     BlockPatch, CheckState, CleanupOutcome, EditedField, EventDetail, ProvenanceOrigin, Reply,
@@ -1320,6 +1320,27 @@ impl DomainState {
             })
             .collect();
         Ok(id)
+    }
+
+    /// Project a client-local rejection as a notice, not as an authority operation.
+    pub(crate) fn add_sync_rejection_notice(
+        &mut self,
+        op_id: Uuid,
+        at: SystemTime,
+        reason: &str,
+    ) -> Result<(), DomainError> {
+        let seed = Uuid::new_v5(&op_id, b"sync-rejection-notice");
+        with_mutation_inputs(at, seed, "sync", || {
+            self.create_notice(
+                format!("sync-rejection:{op_id}"),
+                format!("Sync rejected operation {op_id}"),
+                Some(reason.into()),
+                HumanStatus::Open,
+                TaskScope::Global,
+                Vec::new(),
+            )
+        })?;
+        Ok(())
     }
 
     /// Set human status. Human status is truth; callers are user commands only.
@@ -2951,6 +2972,10 @@ impl DomainState {
                 .expect("task number exhausted");
         }
 
+        self.assign_notice_numbers();
+    }
+
+    pub(crate) fn assign_notice_numbers(&mut self) {
         let next_after_existing_notices = self
             .tasks
             .iter()

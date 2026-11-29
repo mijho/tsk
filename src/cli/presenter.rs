@@ -511,9 +511,19 @@ pub fn list(result: ListResult, json: bool, terminal_width: Option<usize>) -> Cl
     } else {
         list_human(&result, terminal_width)
     };
+    let stderr = result
+        .sync_notices
+        .iter()
+        .map(|notice| {
+            wrap_list_document(
+                &format!("tsk list: {}\n", terminal_text(notice)),
+                terminal_width,
+            )
+        })
+        .collect();
     CliOutput {
         stdout,
-        stderr: String::new(),
+        stderr,
         code: 0,
     }
 }

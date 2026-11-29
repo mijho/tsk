@@ -28,7 +28,7 @@ Where tsk keeps your tasks and settings, how to configure it, and how to back it
 | `tsk.json.pre-restore-<time>` | The store a [restore](#restore) replaced; the newest five are kept |
 | `config.toml` | Your [settings](#configuration) |
 | `sync.toml` | Optional [online workspace](#online-workspace) settings and bearer token |
-| `sync-outbox.json` | Cached workspace snapshot and operations waiting for confirmation |
+| `sync-outbox.json` | Cached workspace snapshot, pending writes, and local rejection notices |
 | `trash.jsonl` | [Deleted tasks](#deleted-tasks) |
 | `delivery.json` | Which [starter tasks](#starter-tasks) and release notes this directory has received |
 | `backup-status.json` | Each backup target's last success, last attempt, and last error |

@@ -1,4 +1,4 @@
-//! Kill the real CLI after SQLite commits but before it receives any reply.
+//! Exercise real CLI outbox recovery and rejection handling.
 
 use std::{
     fs,
@@ -18,6 +18,20 @@ use tsk_tui::{
 use uuid::Uuid;
 
 struct Temp(PathBuf);
+
+impl Temp {
+    fn new() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "tsk-outbox-{}-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed),
+            Uuid::new_v4(),
+        ));
+        fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+}
 
 impl Drop for Temp {
     fn drop(&mut self) {
@@ -84,15 +98,56 @@ fn lost_push_response_does_not_prevent_pull_or_duplicate_replay() {
     recover_after_interruption(false);
 }
 
-fn recover_after_interruption(reply_to_retry: bool) {
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    let temp = Temp(std::env::temp_dir().join(format!(
-        "tsk-kill-push-{}-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed),
+#[test]
+fn rejected_write_exits_nonzero_and_leaves_a_notice_after_restart() {
+    let temp = Temp::new();
+    let authority = Authority::load(db::open(&temp.0.join("authority.db")).unwrap()).unwrap();
+    let server = Server::http("127.0.0.1:0").unwrap();
+    let address = server.server_addr().to_ip().unwrap();
+    let path = temp.0.join("sync.toml");
+    fs::write(&path, format!(
+        "[sync]\nendpoint = \"http://{address}\"\nworkspace = \"{}\"\nactor = \"alice\"\ntoken = \"test-token\"\n",
         Uuid::new_v4(),
-    )));
-    fs::create_dir(&temp.0).unwrap();
+    )).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    let cli = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_tsk"))
+            .env("TSK_STATE_DIR", &temp.0)
+            .args(args)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let add = cli(&["add", "--desk", "-t", "refused draft"]);
+    snapshot(&server, &authority);
+    let mut post = request(&server, &Method::Post, "/ops");
+    let op = operation(&mut post);
+    let reason = "the workspace refused this draft";
+    post.respond(Response::from_string(
+        serde_json::json!({"results": [{"status": "rejected", "op_id": op.id, "reason": reason}]})
+            .to_string(),
+    ))
+    .unwrap();
+    let result = add.wait_with_output().unwrap();
+    assert_eq!(result.status.code(), Some(3));
+    assert!(String::from_utf8_lossy(&result.stderr).contains(reason));
+
+    let list = cli(&["list", "--desk", "--json"]);
+    ops_page(&server, 0, &[], None);
+    let result = list.wait_with_output().unwrap();
+    assert!(result.status.success());
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&result.stdout).unwrap(),
+        serde_json::json!([])
+    );
+    let notice = String::from_utf8_lossy(&result.stderr);
+    assert!(notice.contains(reason), "{notice}");
+    assert!(notice.contains(&op.id.to_string()), "{notice}");
+}
+
+fn recover_after_interruption(reply_to_retry: bool) {
+    let temp = Temp::new();
     let db = db::open(&temp.0.join("authority.db")).unwrap();
     let token = tokens::add(&db, "alice", tokens::Scope::Write).unwrap();
     let mut authority = Authority::load(db).unwrap();

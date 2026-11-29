@@ -2,6 +2,7 @@ use std::{
     fs::{self, File},
     io::{self, Write},
     path::{Path, PathBuf},
+    time::SystemTime,
 };
 
 use serde::{Deserialize, Serialize};
@@ -27,6 +28,16 @@ struct Document {
     pending: Vec<Op>,
     #[serde(default)]
     confirmed: Option<Snapshot>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    rejected: Vec<Rejection>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Rejection {
+    id: Uuid,
+    at: SystemTime,
+    reason: String,
 }
 
 /// Hold the workspace lock from load through any push and acknowledgment. A retry
@@ -52,6 +63,7 @@ impl Outbox {
                 actor: config.actor.clone(),
                 pending: Vec::new(),
                 confirmed: None,
+                rejected: Vec::new(),
             },
             Err(error) => return Err(error),
         };
@@ -123,7 +135,14 @@ impl Outbox {
         }
         // Pending creates stay unnumbered: the CLI names them `T~<id prefix>` until the
         // authority's number arrives with the confirmed snapshot.
-        config.project_snapshot(snapshot)
+        let mut state = config.project_snapshot(snapshot)?;
+        for rejection in &self.document.rejected {
+            state
+                .add_sync_rejection_notice(rejection.id, rejection.at, &rejection.reason)
+                .map_err(|error| error.to_string())?;
+        }
+        state.assign_notice_numbers();
+        Ok(state)
     }
 
     pub(crate) fn enqueue(&mut self, op: Op) -> io::Result<()> {
@@ -138,18 +157,32 @@ impl Outbox {
         self.save()
     }
 
-    pub(crate) fn acknowledge(&mut self, id: Uuid, confirmed: Option<Snapshot>) -> io::Result<()> {
+    pub(crate) fn acknowledge(&mut self, id: Uuid, confirmed: Snapshot) -> io::Result<()> {
+        self.check_snapshot(&confirmed)?;
+        self.check_head(id)?;
+        self.document.confirmed = Some(confirmed);
+        self.document.pending.remove(0);
+        self.save()
+    }
+
+    pub(crate) fn reject(&mut self, id: Uuid, reason: String) -> io::Result<()> {
+        self.check_head(id)?;
+        self.document.pending.remove(0);
+        self.document.rejected.push(Rejection {
+            id,
+            at: SystemTime::now(),
+            reason,
+        });
+        self.save()
+    }
+
+    fn check_head(&self, id: Uuid) -> io::Result<()> {
         if self.first().is_none_or(|op| op.id != id) {
             return Err(io::Error::other(
                 "sync outbox acknowledgment is out of order",
             ));
         }
-        if let Some(snapshot) = confirmed {
-            self.check_snapshot(&snapshot)?;
-            self.document.confirmed = Some(snapshot);
-        }
-        self.document.pending.remove(0);
-        self.save()
+        Ok(())
     }
 
     fn save(&self) -> io::Result<()> {
@@ -203,7 +236,9 @@ mod tests {
                 })
                 .unwrap();
             outbox.enqueue(op.clone()).unwrap();
-            assert!(outbox.acknowledge(Uuid::new_v4(), None).is_err());
+            assert!(outbox
+                .acknowledge(Uuid::new_v4(), outbox.confirmed().unwrap().clone())
+                .is_err());
         }
         let mut other = Config::parse(&super::super::tests::valid()).unwrap();
         other.workspace = Uuid::new_v4();
@@ -216,7 +251,9 @@ mod tests {
                 .unwrap()
                 .hidden_assignees()
                 .contains("example"));
-            outbox.acknowledge(op.id, None).unwrap();
+            outbox
+                .acknowledge(op.id, outbox.confirmed().unwrap().clone())
+                .unwrap();
             assert!(!outbox
                 .projection(&config)
                 .unwrap()
@@ -224,6 +261,26 @@ mod tests {
                 .contains("example"));
         }
         assert!(Outbox::open(&dir, &config).unwrap().first().is_none());
+        {
+            let mut outbox = Outbox::open(&dir, &config).unwrap();
+            outbox.enqueue(op.clone()).unwrap();
+            assert!(outbox.reject(Uuid::new_v4(), "wrong head".into()).is_err());
+            outbox.reject(op.id, "not permitted".into()).unwrap();
+        }
+        {
+            let outbox = Outbox::open(&dir, &config).unwrap();
+            assert!(outbox.first().is_none());
+            assert!(outbox.confirmed().unwrap().state.tasks().is_empty());
+            let projection = outbox.projection(&config).unwrap();
+            let [task] = projection.tasks() else {
+                panic!("expected exactly one rejection notice");
+            };
+            assert_eq!(task.scope, crate::domain::TaskScope::Global);
+            assert_eq!(task.notes.as_deref(), Some("not permitted"));
+            assert_eq!(task.notice.as_ref().unwrap().number, Some(1));
+            assert_eq!(task.number, None);
+            assert_eq!(task.id, outbox.projection(&config).unwrap().tasks()[0].id);
+        }
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
