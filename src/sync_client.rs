@@ -12,13 +12,13 @@ use toml_edit::{DocumentMut, Item};
 use ureq::http::Uri;
 use uuid::Uuid;
 
-use crate::domain::{DomainState, Op, OWNER};
+use crate::domain::{DomainState, Intent, Op, UndoEntry, OWNER};
 
 /// The protocol version this server speaks.
-pub const PROTOCOL_VERSION: u32 = 3;
+pub const PROTOCOL_VERSION: u32 = 4;
 
 /// The oldest client protocol this server still answers.
-pub const MIN_PROTOCOL_VERSION: u32 = 3;
+pub const MIN_PROTOCOL_VERSION: u32 = 4;
 
 /// The request header that names the client's protocol version.
 pub const PROTOCOL_HEADER: &str = "X-Tsk-Protocol";
@@ -241,6 +241,7 @@ pub struct SequencedOp {
     pub seq: i64,
     pub op: Op,
     pub releases: Vec<Release>,
+    pub compensation: Option<UndoEntry>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -253,13 +254,20 @@ pub struct Release {
 impl SequencedOp {
     /// Replay the authority's recorded decision, not the client's own.
     pub(crate) fn replay(&self, state: &mut DomainState) -> Result<(), String> {
-        apply_confirmed_intent(state, &self.op)?;
+        match (&self.op.intent, &self.compensation) {
+            (Intent::Undo, Some(inverse)) => state.compensate(&self.op, inverse.clone())?,
+            (Intent::Undo, None) | (_, Some(_)) => return Err("invalid undo log row".into()),
+            (_, None) => apply_confirmed_intent(state, &self.op)?,
+        }
         state.take_completed();
-        finish_confirmed(state, &self.op, &self.releases)
+        finish_confirmed(state, &self.op, &self.releases)?;
+        state.take_undo_entries();
+        Ok(())
     }
 }
 
 pub(crate) fn apply_confirmed_intent(state: &mut DomainState, op: &Op) -> Result<(), String> {
+    state.take_undo_entries();
     state.apply_shared(op).map_err(|error| error.to_string())?;
     state.assign_numbers_for_persistence();
     Ok(())
@@ -275,7 +283,7 @@ pub(crate) fn finish_confirmed(
         .map_err(|error| error.to_string())?;
     state.take_pending_launches();
     state.clear_merge_bases();
-    state.prune_undo_for_persistence();
+
     Ok(())
 }
 

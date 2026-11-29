@@ -58,6 +58,10 @@ const MIGRATIONS: &[&str] = &[
      CREATE INDEX tokens_actor ON tokens (actor);",
     // v4: old ops released nothing. New ops store the authority's decisions.
     "ALTER TABLE ops ADD COLUMN releases TEXT NOT NULL DEFAULT '[]';",
+    // v5: forward operations keep guarded inverses; undo rows keep their compensation.
+    "ALTER TABLE ops ADD COLUMN inverse TEXT;
+     ALTER TABLE ops ADD COLUMN compensation TEXT;
+     CREATE INDEX ops_actor_undo ON ops (actor, seq) WHERE inverse IS NOT NULL;",
 ];
 
 /// The schema version this build writes.

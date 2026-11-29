@@ -326,6 +326,28 @@ impl UndoEntry {
 }
 
 impl DomainState {
+    pub(crate) fn take_undo_entries(&mut self) -> Vec<UndoEntry> {
+        std::mem::take(&mut self.undo_stack)
+    }
+
+    /// Apply only the inverse named by the authority, never this replica's stack.
+    pub(crate) fn compensate(&mut self, op: &super::Op, inverse: UndoEntry) -> Result<(), String> {
+        for (id, expected) in inverse.targets() {
+            if self.get(id).is_none_or(|task| task.revision != expected) {
+                return Err(format!("stale-undo: task {id} changed since that action"));
+            }
+        }
+        if inverse
+            .leaf_entries()
+            .iter()
+            .any(|leaf| !self.name_leaf_is_live(leaf))
+        {
+            return Err("stale-undo: a name or project title changed since that action".into());
+        }
+        super::events::with_mutation_inputs(op.at, op.id, &op.actor, || inverse.reverse(self))
+            .map_err(|error| error.to_string())
+    }
+
     /// True when `entry` is the top of the undo stack and every task it targets is still at
     /// the revision it recorded, so `undo` would reverse exactly that entry.
     pub(crate) fn undo_entry_is_live_top(&self, entry: &UndoEntry) -> bool {

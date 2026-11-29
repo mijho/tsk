@@ -8,7 +8,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use uuid::Uuid;
 
 use super::db::DbError;
-use crate::domain::{DomainState, Intent, Op, STORE_FORMAT_VERSION};
+use crate::domain::{DomainState, Intent, Op, UndoEntry, STORE_FORMAT_VERSION};
 use crate::sync_client::{apply_confirmed_intent, finish_confirmed, Release, SequencedOp};
 
 pub use crate::sync_client::OpResult;
@@ -44,6 +44,7 @@ impl Authority {
                 )))
             }
         }
+        authority.state.take_undo_entries();
         Ok(authority)
     }
 
@@ -87,20 +88,26 @@ impl Authority {
     pub fn ops_after(&self, after: i64, limit: usize) -> Result<Vec<SequencedOp>, DbError> {
         let mut statement = self
             .db
-            .prepare("SELECT seq, body, releases FROM ops WHERE seq > ?1 ORDER BY seq LIMIT ?2")?;
+            .prepare("SELECT seq, body, releases, compensation FROM ops WHERE seq > ?1 ORDER BY seq LIMIT ?2")?;
         let rows = statement.query_map(params![after, limit as i64], |row| {
             Ok((
                 row.get(0)?,
                 row.get::<_, String>(1)?,
                 row.get::<_, String>(2)?,
+                row.get::<_, Option<String>>(3)?,
             ))
         })?;
         rows.map(|row| {
-            let (seq, body, releases) = row?;
+            let (seq, body, releases, compensation) = row?;
             Ok(SequencedOp {
                 seq,
                 op: serde_json::from_str(&body).map_err(DbError::Json)?,
                 releases: serde_json::from_str(&releases).map_err(DbError::Json)?,
+                compensation: compensation
+                    .as_deref()
+                    .map(serde_json::from_str)
+                    .transpose()
+                    .map_err(DbError::Json)?,
             })
         })
         .collect()
@@ -144,8 +151,34 @@ impl Authority {
                 continue;
             }
             let mut staged = state.clone();
-            let result = match accept(&mut staged, op) {
+            let undo = if matches!(op.intent, Intent::Undo) {
+                latest_inverse(&transaction, actor)?
+            } else {
+                None
+            };
+            let applied = if matches!(op.intent, Intent::Undo) {
+                undo.as_ref()
+                    .ok_or_else(|| {
+                        "nothing-to-undo: no reversible action for this actor".to_owned()
+                    })
+                    .and_then(|(_, inverse)| staged.compensate(op, inverse.clone()))
+                    .and_then(|()| finish_confirmed(&mut staged, op, &[]))
+                    .map(|()| Vec::new())
+            } else {
+                accept(&mut staged, op)
+            };
+            let result = match applied {
                 Ok(releases) => {
+                    let mut entries = staged.take_undo_entries();
+                    let inverse = if undo.is_some() {
+                        None
+                    } else {
+                        match entries.len() {
+                            0 => None,
+                            1 => entries.pop(),
+                            _ => Some(UndoEntry::Batch { entries }),
+                        }
+                    };
                     let before = numbered(&state);
                     let numbers: BTreeMap<Uuid, u64> = staged
                         .tasks()
@@ -154,8 +187,8 @@ impl Authority {
                         .filter_map(|task| Some((task.id, task.number?)))
                         .collect();
                     transaction.execute(
-                        "INSERT INTO ops (op_id, actor, at, body, numbers, releases)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                        "INSERT INTO ops (op_id, actor, at, body, numbers, releases, inverse, compensation)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                         params![
                             op.id.to_string(),
                             op.actor,
@@ -163,9 +196,15 @@ impl Authority {
                             body,
                             serde_json::to_string(&numbers).map_err(DbError::Json)?,
                             serde_json::to_string(&releases).map_err(DbError::Json)?,
+                            inverse.as_ref().map(serde_json::to_string).transpose().map_err(DbError::Json)?,
+                            undo.as_ref().map(|(_, entry)| serde_json::to_string(entry)).transpose().map_err(DbError::Json)?,
                         ],
                     )?;
                     seq = transaction.last_insert_rowid();
+                    if let Some((undone, _)) = undo {
+                        transaction
+                            .execute("UPDATE ops SET inverse = NULL WHERE seq = ?1", [undone])?;
+                    }
                     state = staged;
                     OpResult::Accepted {
                         op_id: op.id,
@@ -199,10 +238,23 @@ impl Authority {
     }
 }
 
+fn latest_inverse(db: &Connection, actor: &str) -> Result<Option<(i64, UndoEntry)>, DbError> {
+    let row: Option<(i64, String)> = db.query_row(
+        "SELECT seq, inverse FROM ops WHERE actor = ?1 AND inverse IS NOT NULL ORDER BY seq DESC LIMIT 1",
+        [actor],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    ).optional()?;
+    row.map(|(seq, body)| {
+        serde_json::from_str(&body)
+            .map(|inverse| (seq, inverse))
+            .map_err(DbError::Json)
+    })
+    .transpose()
+}
+
 /// Apply an incoming op and decide release on the authoritative state.
 ///
-/// Undo pruning runs after every op, not per batch: that is the one rule a replica can
-/// reproduce. On `Err` the state may be half-applied, so callers apply to a staged copy.
+/// On `Err` the state may be half-applied, so callers apply to a staged copy.
 fn accept(state: &mut DomainState, op: &Op) -> Result<Vec<Release>, String> {
     if let Some(reason) = server_refusal(op) {
         return Err(reason.to_string());
@@ -232,9 +284,7 @@ fn server_refusal(op: &Op) -> Option<&'static str> {
 fn refusal(intent: &Intent) -> Option<&'static str> {
     match intent {
         Intent::Transaction { intents } => intents.iter().find_map(refusal),
-        Intent::Undo => {
-            Some("not-on-server: undo is per actor on the server and lands with its own task (T21)")
-        }
+        Intent::Undo => Some("not-on-server: undo must be its own operation"),
         Intent::Dispatch { .. } => Some(
             "not-on-server: dispatch records are host-tagged and land with their own task (T22)",
         ),
@@ -799,7 +849,7 @@ mod tests {
 
     /// Unsupported actions are refused, never logged.
     #[test]
-    fn undo_and_dispatch_are_refused_until_their_server_rules_land() {
+    fn nested_undo_and_dispatch_are_refused() {
         let db = TempDb::new();
         let mut authority = db.authority();
         let task = Uuid::new_v4();
@@ -811,7 +861,6 @@ mod tests {
             }),
         };
         let ops = [
-            Op::local("you", Intent::Undo),
             Op::local("you", dispatch.clone()),
             Op::local(
                 "you",
