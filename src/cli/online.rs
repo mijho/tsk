@@ -316,6 +316,21 @@ mod tests {
     use crate::sync::{authority::Authority, db, server::SyncServer, tokens};
 
     #[test]
+    fn claim_refuses_a_local_workspace_without_creating_state() {
+        let dir = std::env::temp_dir().join(format!("tsk-claim-local-{}", Uuid::new_v4()));
+        let args = [
+            "tsk".to_owned(),
+            "claim".to_owned(),
+            "T1".to_owned(),
+            format!("--state-dir={}", dir.display()),
+        ];
+        let result = crate::cli::run_with(args, std::io::empty(), false);
+        assert_eq!(result.code, 1, "{result:?}");
+        assert!(result.stderr.contains("online-only"), "{result:?}");
+        assert!(!dir.exists());
+    }
+
+    #[test]
     fn two_cli_clients_share_authority_numbers_and_remap_project_paths() {
         let mut db = rusqlite::Connection::open_in_memory().unwrap();
         db::migrate(&mut db).unwrap();
