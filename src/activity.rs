@@ -115,6 +115,7 @@ fn changes_status(kind: TaskEventKind) -> bool {
     matches!(
         kind,
         TaskEventKind::StatusSet
+            | TaskEventKind::Claimed
             | TaskEventKind::Completed
             | TaskEventKind::Reopened
             | TaskEventKind::Dispatched
@@ -202,6 +203,7 @@ pub fn event_text(event: &TaskEvent) -> Option<String> {
             None => status().unwrap_or_else(|| "status changed".to_string()),
         },
         TaskEventKind::Completed => status().unwrap_or_else(|| "done".to_string()),
+        TaskEventKind::Claimed => "claimed".to_string(),
         TaskEventKind::Reopened => status().unwrap_or_else(|| "reopened".to_string()),
         TaskEventKind::Edited => match detail {
             None => "edited".to_string(),

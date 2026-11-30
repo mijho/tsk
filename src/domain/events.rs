@@ -21,6 +21,7 @@ pub enum TaskEventKind {
     Created,
     Edited,
     StatusSet,
+    Claimed,
     SyncStatusConflict,
     SyncFieldsReplaced,
     Completed,

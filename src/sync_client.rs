@@ -15,10 +15,10 @@ use uuid::Uuid;
 use crate::domain::{DomainState, Intent, Op, UndoEntry, OWNER};
 
 /// The protocol version this server speaks.
-pub const PROTOCOL_VERSION: u32 = 6;
+pub const PROTOCOL_VERSION: u32 = 7;
 
 /// The oldest client protocol this server still answers.
-pub const MIN_PROTOCOL_VERSION: u32 = 6;
+pub const MIN_PROTOCOL_VERSION: u32 = 7;
 
 /// The request header that names the client's protocol version.
 pub const PROTOCOL_HEADER: &str = "X-Tsk-Protocol";

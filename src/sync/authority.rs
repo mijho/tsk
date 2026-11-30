@@ -36,7 +36,7 @@ impl Authority {
         };
         let mut authority = Self { db, state, seq };
         match authority.state.format_version() {
-            19 | 20 => authority.rebuild_projection()?,
+            19..=21 => authority.rebuild_projection()?,
             STORE_FORMAT_VERSION => {}
             version => {
                 return Err(DbError::Corrupt(format!(

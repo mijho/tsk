@@ -85,7 +85,8 @@ call. One op is one undo-entry boundary; a bulk verb is one `Batch` op.
 actor. Claim requires the token actor to already be a canonical assignee, not the `me`
 alias. It never folds two distinct identities into one label. Online only and never queued;
 normal edits can still queue offline. A second
-claim is refused. The claim does not launch agents. Stale-claim flags are tracked in T28.
+claim is refused. The claim does not launch agents. After 24 hours from the claim's
+timestamp, an active claim is flagged without changing status or ownership.
 
 ## Server
 
@@ -129,6 +130,8 @@ claim is refused. The claim does not launch agents. Stale-claim flags are tracke
 - Protocol 5 adds host-tagged dispatch records. Clients refresh their cached snapshot
   and keep their previous cursor floor and pending writes, as with protocol 2.
 - Protocol 6 adds the standalone `Claim` operation.
+- Protocol 7 records claims in task history. The authority rebuilds its projection
+  so accepted claims are visible, including claims made before the upgrade.
 - Runs under systemd on the VM. Buffered ingress keeps partial uploads and slow
   readers away from the authority worker. Exe.dev fronts HTTPS; CLI clients can
   use an SSH tunnel. See `deploy/tsk-sync/README.md` for installation, the

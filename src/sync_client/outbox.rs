@@ -101,7 +101,7 @@ impl Outbox {
         self.document
             .confirmed
             .as_ref()
-            .filter(|snapshot| !matches!(snapshot.state.format_version(), 19 | 20))
+            .filter(|snapshot| !matches!(snapshot.state.format_version(), 19..=21))
     }
 
     pub(crate) fn confirm(&mut self, snapshot: Snapshot) -> io::Result<()> {

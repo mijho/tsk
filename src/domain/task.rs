@@ -353,6 +353,29 @@ impl From<String> for Assignee {
 }
 
 impl Task {
+    /// A claim is a warning candidate only while its assignment and start are current.
+    pub fn claim_stale_at(&self) -> Option<SystemTime> {
+        if self.status != HumanStatus::Started || self.archived || self.soft_deleted {
+            return None;
+        }
+        for event in self.history.iter().rev() {
+            if event.kind == TaskEventKind::Claimed {
+                return event
+                    .at
+                    .checked_add(std::time::Duration::from_secs(24 * 60 * 60));
+            }
+            if matches!(
+                event.kind,
+                TaskEventKind::Assigned | TaskEventKind::Archived | TaskEventKind::SoftDeleted
+            ) || event.detail.as_ref().is_some_and(|status| {
+                status.to.is_some() && event.kind != TaskEventKind::SyncStatusConflict
+            }) {
+                break;
+            }
+        }
+        None
+    }
+
     pub(super) fn shared_field(&self, field: super::SharedField) -> Option<String> {
         use super::SharedField::{Assignee, Base, Due, Notes, Thread, Title};
         match field {
@@ -661,7 +684,7 @@ fn base_detail(base: &Option<String>) -> Option<EventDetail> {
 }
 
 /// Document version written by this binary.
-pub const STORE_FORMAT_VERSION: u32 = 21;
+pub const STORE_FORMAT_VERSION: u32 = 22;
 
 /// Hex digits of the id a provisional `T~` label shows.
 pub const PROVISIONAL_DIGITS: usize = 8;
@@ -763,7 +786,10 @@ impl Task {
             .find(|event| {
                 matches!(
                     event.kind,
-                    TaskEventKind::StatusSet | TaskEventKind::Completed | TaskEventKind::Reopened
+                    TaskEventKind::StatusSet
+                        | TaskEventKind::Claimed
+                        | TaskEventKind::Completed
+                        | TaskEventKind::Reopened
                 )
             })
             .map(|event| event.at)
@@ -2901,7 +2927,7 @@ impl DomainState {
         self.apply_status_by(id, status, kind, &current_actor())
     }
 
-    fn apply_status_by(
+    pub(super) fn apply_status_by(
         &mut self,
         id: Uuid,
         status: HumanStatus,

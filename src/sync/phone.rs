@@ -1,5 +1,7 @@
 //! The phone app shell and its read-only view of the authority.
 
+use std::time::SystemTime;
+
 use serde_json::{json, Value};
 
 use crate::domain::{DomainState, HumanStatus, TaskScope};
@@ -31,6 +33,7 @@ pub(super) fn asset(path: &str) -> Option<(&'static str, &'static [u8])> {
 }
 
 pub(super) fn snapshot(seq: i64, state: &DomainState) -> Value {
+    let now = SystemTime::now();
     let mut sections = [
         ("Needs you", Vec::new()),
         ("In motion", Vec::new()),
@@ -64,11 +67,16 @@ pub(super) fn snapshot(seq: i64, state: &DomainState) -> Value {
                 HumanStatus::Done => 4,
             }
         };
+        let stale_in_ms = (section != 5)
+            .then(|| task.claim_stale_at())
+            .flatten()
+            .map(|at| at.duration_since(now).unwrap_or_default().as_millis());
         sections[section].1.push(json!({
             "id": task.id, "number": task.number, "title": task.title,
             "status": task.status, "notes": task.notes, "assignee": task.assignee,
             "due": task.due, "thread": task.thread, "steps": task.steps, "block": task.block,
             "project": project.map(|key| state.project_title(key).unwrap_or(key)),
+            "stale_claim": stale_in_ms == Some(0), "stale_claim_in_ms": stale_in_ms,
         }));
     }
     json!({"seq": seq, "sections": sections.map(|(name, tasks)| json!({"name": name, "tasks": tasks})) })

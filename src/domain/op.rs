@@ -494,8 +494,13 @@ impl DomainState {
                         assignee.name
                     }
                 });
-                self.set_status_by(*task, HumanStatus::Started, actor)?;
                 self.restore_assignee(*task, Some(actor.into()), super::AssigneeKind::Person)?;
+                self.apply_status_by(
+                    *task,
+                    HumanStatus::Started,
+                    super::TaskEventKind::Claimed,
+                    actor,
+                )?;
                 self.record_sync_replaced_fields(*task, vec![(SharedField::Assignee, previous)])?;
                 true
             }

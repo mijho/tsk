@@ -28,6 +28,7 @@ first added in the same Unreleased section is not an entry: edit that entry inst
 - The shared server offers a resumable event stream so clients can hear about new changes without polling.
 - Open the installable phone board with a read-only token to follow shared tasks and tap into details without a terminal.
 - Use `tsk claim T12` to start an open or ready shared task as yourself without racing another claimant or launching an agent.
+- See a stale flag on shared claims after 24 hours. Tasks stay assigned and started until someone changes them.
 
 ### Changed
 

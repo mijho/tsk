@@ -259,7 +259,7 @@ Times such as `at` are `[seconds, nanoseconds]` since the Unix epoch.
 | --- | --- |
 | `at` | When |
 | `by` | `you`, the agent profile that made the change, or `null` on old events |
-| `kind` | `created`, `edited`, `status_set`, `completed`, `reopened`, `soft_deleted`, `restored`, `archived`, `unarchived`, `step_added`, `step_checked`, `step_unchecked`, `step_renamed`, `step_removed`, `assigned`, `base_set`, `dispatched`, `cleaned`, `block_edited`, `replied`, `reply_edited`, `reply_deleted`, `review_edited`, `check_set`, or `on_set` |
+| `kind` | `created`, `edited`, `status_set`, `claimed`, `completed`, `reopened`, `soft_deleted`, `restored`, `archived`, `unarchived`, `step_added`, `step_checked`, `step_unchecked`, `step_renamed`, `step_removed`, `assigned`, `base_set`, `dispatched`, `cleaned`, `block_edited`, `replied`, `reply_edited`, `reply_deleted`, `review_edited`, `check_set`, or `on_set` |
 | `detail` | What changed, below, or `null` |
 
 | Event | `detail` |

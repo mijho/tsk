@@ -20,7 +20,7 @@ function detailList(parent, label, lines) {
   parent.append(element('h3', label), list);
 }
 
-function render(board) {
+function render(board, elapsed = 0) {
   const open = new Set([...sections.querySelectorAll('details[open]')].map(row => row.dataset.task));
   const focused = document.activeElement?.parentElement?.dataset.task;
   const replacement = document.createDocumentFragment();
@@ -33,7 +33,8 @@ function render(board) {
       const row = element('details');
       row.dataset.task = task.id;
       row.open = open.has(task.id);
-      const summary = element('summary', `T${task.number} ${task.title}`);
+      const stale = task.stale_claim || (task.stale_claim_in_ms != null && task.stale_claim_in_ms <= elapsed);
+      const summary = element('summary', `T${task.number} ${task.title}${stale ? ' · Stale claim' : ''}`);
       if (focused === task.id) restoreFocus = summary;
       const details = element('div');
       details.className = 'task-content';
@@ -79,7 +80,19 @@ async function refresh(current, minimum = 0) {
     throw new Error('The server returned an older board.');
   }
   if (current !== session) return;
-  render(board);
+  const loaded = performance.now();
+  const deadlines = board.sections.flatMap(section => section.tasks)
+    .map(task => task.stale_claim_in_ms).filter(ms => Number.isFinite(ms) && ms > 0)
+    .sort((a, b) => a - b);
+  clearTimeout(current.staleTimer);
+  const redraw = () => {
+    if (current !== session) return;
+    const elapsed = performance.now() - loaded;
+    render(board, elapsed);
+    const next = deadlines.find(ms => ms > elapsed);
+    if (next !== undefined) current.staleTimer = setTimeout(redraw, Math.min(next - elapsed, 2147483647));
+  };
+  redraw();
   current.cursor = board.seq;
   login.hidden = true;
   signOut.hidden = false;
@@ -150,8 +163,11 @@ login.addEventListener('submit', async event => {
   const secret = token.value.trim();
   token.value = '';
   if (!secret) return;
-  session?.stop.abort();
-  const current = {headers: {'X-Tsk-Protocol': '6', Authorization: `Bearer ${secret}`}, stop: new AbortController(), cursor: 0};
+  if (session) {
+    session.stop.abort();
+    clearTimeout(session.staleTimer);
+  }
+  const current = {headers: {'X-Tsk-Protocol': '7', Authorization: `Bearer ${secret}`}, stop: new AbortController(), cursor: 0};
   session = current;
   message.textContent = 'Signing in…';
   try {
@@ -166,7 +182,10 @@ login.addEventListener('submit', async event => {
 });
 
 function closeSession(reason = '') {
-  session?.stop.abort();
+  if (session) {
+    session.stop.abort();
+    clearTimeout(session.staleTimer);
+  }
   session = undefined;
   sections.replaceChildren();
   sections.hidden = true;
