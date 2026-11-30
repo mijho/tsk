@@ -981,6 +981,41 @@ mod tests {
     }
 
     #[test]
+    fn claim_keeps_the_replaced_assignee_in_authority_and_replica_history() {
+        use crate::domain::{Assignee, AssigneeKind, SharedField, TaskEventKind};
+        let db = TempDb::new();
+        let mut authority = db.authority();
+        let task = Uuid::new_v4();
+        let mut added = create(task, "assigned before claim");
+        let Intent::Create { assignee, .. } = &mut added.intent else {
+            unreachable!();
+        };
+        *assignee = Some(Assignee {
+            name: "carol".into(),
+            kind: AssigneeKind::Person,
+        });
+        authority.submit("you", &[added]).unwrap();
+        let mut replica = authority.state().clone();
+        let claim = Op::local("alice", Intent::Claim { task });
+        assert!(matches!(
+            authority.submit("alice", &[claim]).unwrap()[0],
+            OpResult::Accepted { seq: 2, .. }
+        ));
+        for row in authority.ops_after(1, 10).unwrap() {
+            row.replay(&mut replica).unwrap();
+        }
+        for state in [authority.state(), &replica] {
+            let task = state.get(task).unwrap();
+            let event = task.history.last().unwrap();
+            assert_eq!(event.kind, TaskEventKind::SyncFieldsReplaced);
+            assert_eq!(
+                event.detail.as_ref().unwrap().replaced,
+                [(SharedField::Assignee, Some("carol".into()))].into()
+            );
+        }
+    }
+
+    #[test]
     fn only_first_claim_wins_and_the_winners_queued_edit_replays() {
         let db = TempDb::new();
         let mut authority = db.authority();
