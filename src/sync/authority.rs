@@ -638,6 +638,39 @@ mod tests {
     }
 
     #[test]
+    fn claim_records_replacing_a_same_named_agent_with_a_person() {
+        use crate::domain::{Assignee, SharedField, TaskEventKind};
+        let db = TempDb::new();
+        let mut authority = db.authority();
+        let task = Uuid::new_v4();
+        let mut added = create(task, "assigned to agent alice");
+        let Intent::Create { assignee, .. } = &mut added.intent else {
+            unreachable!();
+        };
+        *assignee = Some(Assignee::agent("alice"));
+        authority.submit("you", &[added]).unwrap();
+        let mut replica = authority.state().clone();
+        let claim = Op::local("alice", Intent::Claim { task });
+        assert!(matches!(
+            authority.submit("alice", &[claim]).unwrap()[0],
+            OpResult::Accepted { seq: 2, .. }
+        ));
+        authority.ops_after(1, 1).unwrap()[0]
+            .replay(&mut replica)
+            .unwrap();
+        for state in [authority.state(), &replica] {
+            let task = state.get(task).unwrap();
+            assert_eq!(task.assigned(), Some(Assignee::person("alice")));
+            let event = task.history.last().unwrap();
+            assert_eq!(event.kind, TaskEventKind::SyncFieldsReplaced);
+            assert_eq!(
+                event.detail.as_ref().unwrap().replaced,
+                [(SharedField::Assignee, Some("alice (agent)".into()))].into()
+            );
+        }
+    }
+
+    #[test]
     fn direct_due_changes_keep_replaced_values_on_authority_and_replica() {
         use crate::domain::{SharedField, TaskEventKind};
         let db = TempDb::new();
@@ -1022,10 +1055,10 @@ mod tests {
         let task = Uuid::new_v4();
         authority.submit("you", &[create(task, "before")]).unwrap();
         let claim = |actor| Op::local(actor, Intent::Claim { task });
-        let first = claim("Alice");
+        let first = claim("alice");
         assert!(matches!(
             authority
-                .submit("Alice", std::slice::from_ref(&first))
+                .submit("alice", std::slice::from_ref(&first))
                 .unwrap()[0],
             OpResult::Accepted { seq: 2, .. }
         ));
@@ -1034,12 +1067,12 @@ mod tests {
             OpResult::Rejected { reason, .. } if reason.starts_with("not-claimable:")
         ));
         assert!(matches!(
-            authority.submit("Alice", &[first]).unwrap()[0],
+            authority.submit("alice", &[first]).unwrap()[0],
             OpResult::Accepted { seq: 2, .. }
         ));
         let mut offline = authority.state().clone();
         let edit = Op::local(
-            "Alice",
+            "alice",
             Intent::EditTask {
                 task,
                 patch: Box::new(crate::domain::TaskPatch {
@@ -1050,7 +1083,7 @@ mod tests {
         );
         offline.apply(&edit).unwrap();
         assert!(matches!(
-            authority.submit("Alice", &[edit]).unwrap()[0],
+            authority.submit("alice", &[edit]).unwrap()[0],
             OpResult::Accepted { seq: 3, .. }
         ));
         let task = authority.state().get(task).unwrap();
@@ -1068,7 +1101,7 @@ mod tests {
         authority
             .submit("you", &[create(task, "still open")])
             .unwrap();
-        for actor in ["me", "two words"] {
+        for actor in ["me", "two words", "Alice"] {
             let claim = Op::local(actor, Intent::Claim { task });
             assert!(matches!(
                 &authority.submit(actor, &[claim]).unwrap()[0],
