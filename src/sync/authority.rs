@@ -1069,6 +1069,37 @@ mod tests {
         assert_eq!(row["stale_claim"], true);
         assert_eq!(row["status"], "started");
         assert_eq!(row["assignee"], "alice");
+
+        let mut old = serde_json::to_value(authority.state()).unwrap();
+        old["format_version"] = 21.into();
+        for event in old["tasks"][0]["history"].as_array_mut().unwrap() {
+            if event["kind"] == "claimed" {
+                event["kind"] = "status_set".into();
+            }
+        }
+        authority
+            .db
+            .execute("UPDATE projection SET state = ?1", [old.to_string()])
+            .unwrap();
+        drop(authority);
+        let mut upgraded = db.authority();
+        assert_eq!(super::super::phone::snapshot(2, upgraded.state()), snapshot);
+        let reassign = Op::local(
+            "you",
+            Intent::SetAssignee {
+                tasks: vec![task],
+                assignee: Some(crate::domain::Assignee::person("bob")),
+            },
+        );
+        assert!(matches!(
+            upgraded.submit("you", &[reassign]).unwrap()[0],
+            OpResult::Accepted { seq: 3, .. }
+        ));
+        let snapshot = super::super::phone::snapshot(3, upgraded.state());
+        let row = &snapshot["sections"][1]["tasks"][0];
+        assert_eq!(row["stale_claim"], false);
+        assert_eq!(row["status"], "started");
+        assert_eq!(row["assignee"], "bob");
     }
 
     #[test]

@@ -70,7 +70,14 @@ pub(super) fn snapshot(seq: i64, state: &DomainState) -> Value {
         let stale_in_ms = (section != 5)
             .then(|| task.claim_stale_at())
             .flatten()
-            .map(|at| at.duration_since(now).unwrap_or_default().as_millis());
+            .map(|at| {
+                // Keep durations exactly representable in JSON and JavaScript.
+                const MAX_SAFE_MILLIS: u128 = (1 << 53) - 1;
+                at.duration_since(now)
+                    .unwrap_or_default()
+                    .as_millis()
+                    .min(MAX_SAFE_MILLIS) as u64
+            });
         sections[section].1.push(json!({
             "id": task.id, "number": task.number, "title": task.title,
             "status": task.status, "notes": task.notes, "assignee": task.assignee,
