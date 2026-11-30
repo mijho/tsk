@@ -210,6 +210,8 @@ fn replaying_a_sessions_ops_from_empty_gives_the_saved_state() {
             dir,
             &["steps", "T1", "add", "three", "--before", &first_step],
         );
+        let first_step = step(&store, 1, 0);
+        cli(dir, &["steps", "T1", "add", "four", "--after", &first_step]);
         let moved = step(&store, 1, 1);
         cli(dir, &["steps", "T1", "move", &moved, "--last"]);
         cli(
@@ -248,6 +250,7 @@ fn replaying_a_sessions_ops_from_empty_gives_the_saved_state() {
         cli(dir, &["project", "title", &path, "Replayed"]);
         cli(dir, &["project", "archive", "Replayed"]);
         cli(dir, &["project", "unarchive", "Replayed"]);
+        cli(dir, &["project", "title", &path, "--clear"]);
 
         // The board paints T2 and T5, both started; T4 sits in the folded inbox.
         board(&store, |run| {
@@ -287,6 +290,15 @@ fn replaying_a_sessions_ops_from_empty_gives_the_saved_state() {
             .expect("task")
     };
     assert_eq!(task(4).scope, tsk_tui::domain::TaskScope::Global);
+    assert_eq!(saved.project_title(&path), None);
+    assert_eq!(
+        task(1)
+            .steps
+            .iter()
+            .map(|step| step.text.as_str())
+            .collect::<Vec<_>>(),
+        ["three", "two, done", "one", "four"]
+    );
     let block = task(5).block.as_ref().expect("the board blocked T5");
     assert_eq!(block.why.as_deref(), Some("which port?"));
     assert_eq!(
