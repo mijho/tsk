@@ -455,8 +455,8 @@ impl DomainState {
             }
             Intent::Claim { task } => {
                 if !shared {
-                    return Err(ApplyError::Refused(
-                        "online-only: claim needs the authority".into(),
+                    return Err(ApplyError::InvalidIntent(
+                        "online-only: claim needs the authority",
                     ));
                 }
                 let target = self.get(*task).ok_or(DomainError::UnknownId(*task))?;
@@ -464,13 +464,13 @@ impl DomainState {
                     if self.is_project_archived(path));
                 if target.soft_deleted || target.archived || archived_project || target.is_notice()
                 {
-                    return Err(ApplyError::Refused(
-                        "not-claimable: task is not active".into(),
+                    return Err(ApplyError::InvalidIntent(
+                        "not-claimable: task is not active",
                     ));
                 }
                 if !matches!(target.status, HumanStatus::Open | HumanStatus::Ready) {
-                    return Err(ApplyError::Refused(
-                        "not-claimable: task is not open or ready".into(),
+                    return Err(ApplyError::InvalidIntent(
+                        "not-claimable: task is not open or ready",
                     ));
                 }
                 let prerequisites = self.waiting_on(target);
