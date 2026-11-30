@@ -19,6 +19,7 @@ tsk list
 | [`tsk add`](#add) | Add a task, or every task in a JSON plan |
 | [`tsk list`](#list) | Read tasks |
 | [`tsk status`](#status) | Set a task's status, block it, or put it up for review |
+| [`tsk claim`](#claim) | Take an open or ready task in a shared workspace |
 | [`tsk edit`](#edit) | Change a task's title, notes, assignee, thread, base, due date, after list, or who its block or review waits on |
 | [`tsk steps`](#steps) | Add, toggle, rename, move, or remove a step |
 | [`tsk checks`](#checks) | Mark a review check open, passed, or failed |
@@ -270,6 +271,16 @@ Times such as `at` are `[seconds, nanoseconds]` since the Unix epoch.
 | `cleaned` | `outcome`: `removed`, `branch_kept`, or `missing` |
 | `on_set` | `on_from` and `on_to`, shaped like a block's `on` |
 | `edited` | `fields`: any of `title`, `notes`, `thread`, `project`, `after`, `due` |
+
+## claim
+
+```sh
+tsk claim T12
+```
+
+The server starts the task and assigns it to your signed-in actor in one change. It never launches an agent. Only active, open or ready tasks with no unfinished prerequisites can be claimed.
+
+If two people claim at once, only one succeeds. Claiming requires a connection and is never queued. Later edits can still queue offline. If the claim's outcome is unknown, check the task before retrying.
 
 ## status
 

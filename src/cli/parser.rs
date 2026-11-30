@@ -328,19 +328,19 @@ pub fn parse_flag_project(args: &[String]) -> Result<FlagProject, String> {
 
 /// Parsed `archive` / `unarchive` input.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FlagArchive {
+pub struct TaskVerb {
     pub task: Option<TaskAddress>,
     pub state_dir: Option<PathBuf>,
     pub help: bool,
 }
 
-/// Parse `tsk archive <task>` / `tsk unarchive <task>` arguments, including argv0.
-pub fn parse_flag_archive(args: &[String], verb: &str) -> Result<FlagArchive, String> {
+/// Parse a verb with one task address and an optional store directory, including argv0.
+pub fn parse_task_verb(args: &[String], verb: &str) -> Result<TaskVerb, String> {
     if args.get(1).map(String::as_str) != Some(verb) {
         return Err(format!("expected {verb} command"));
     }
 
-    let mut parsed = FlagArchive {
+    let mut parsed = TaskVerb {
         task: None,
         state_dir: None,
         help: false,

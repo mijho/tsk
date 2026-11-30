@@ -219,6 +219,7 @@ pub fn top_level_help() -> String {
         "Board\n",
         "  archive    hide a task from the working views\n",
         "  unarchive  put an archived task back\n",
+        "  claim      take an open or ready task in a shared workspace\n",
         "  project    archive or unarchive a project\n",
         "  trash      restore a deleted task\n",
         "  backup     back the store up to one or more git repositories\n",
@@ -2606,6 +2607,17 @@ pub fn trash_rejected(error: TrashCliError) -> CliOutput {
         stdout: String::new(),
         stderr: format!("tsk trash: {detail}\n"),
         code,
+    }
+}
+
+pub fn claim_help() -> CliOutput {
+    CliOutput {
+        stdout: "Usage: tsk claim <task> [--state-dir <dir>]\n\n\
+                 Take an open or ready task in a shared workspace. The server starts it \
+                 and assigns it to your actor without launching an agent.\n"
+            .into(),
+        stderr: String::new(),
+        code: 0,
     }
 }
 

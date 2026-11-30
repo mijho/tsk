@@ -191,6 +191,9 @@ pub enum Intent {
         record: Box<super::Dispatch>,
     },
     Undo,
+    Claim {
+        task: Uuid,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -448,6 +451,37 @@ impl DomainState {
                     )?;
                 }
                 *self = staged;
+                true
+            }
+            Intent::Claim { task } => {
+                if !shared {
+                    return Err(ApplyError::Refused(
+                        "online-only: claim needs the authority".into(),
+                    ));
+                }
+                let target = self.get(*task).ok_or(DomainError::UnknownId(*task))?;
+                let archived_project = matches!(&target.scope, TaskScope::Project { path }
+                    if self.is_project_archived(path));
+                if target.soft_deleted || target.archived || archived_project || target.is_notice()
+                {
+                    return Err(ApplyError::Refused(
+                        "not-claimable: task is not active".into(),
+                    ));
+                }
+                if !matches!(target.status, HumanStatus::Open | HumanStatus::Ready) {
+                    return Err(ApplyError::Refused(
+                        "not-claimable: task is not open or ready".into(),
+                    ));
+                }
+                let prerequisites = self.waiting_on(target);
+                if !prerequisites.is_empty() {
+                    return Err(ApplyError::WaitingOn {
+                        task: *task,
+                        prerequisites,
+                    });
+                }
+                self.set_status_by(*task, HumanStatus::Started, actor)?;
+                self.restore_assignee(*task, Some(actor.into()), super::AssigneeKind::Person)?;
                 true
             }
             Intent::SetStatus {

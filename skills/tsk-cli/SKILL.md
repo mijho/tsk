@@ -1,7 +1,7 @@
 ---
 name: tsk-cli
 description: Work the user's tsk task board from the command line. Use when asked to add, update, edit, start, block, finish, archive, or restore a task on the board (or "tsk", "the tsk board", "the desk"), to add or tick steps, to answer "what's on the board", "what's next", "what's on deck", "what needs me", or to refine a task ("refine T12", "let's discuss T12", "what's missing from T12", "improve / rewrite this task"). Always `tsk add|list|status|reply|edit|steps|archive|dispatch|clean|trash`, never the TUI.
-version: 1.8.0
+version: 1.9.0
 ---
 
 # tsk: the user's task board
@@ -76,6 +76,7 @@ review is on you (`review.on` names your profile), never on a review you asked f
    ([add](https://gettsk.sh/docs/cli.md#add)).
 9. **After means wait.** `tsk edit T13 --after T12` holds T13 until T12 is done
    ([after](https://gettsk.sh/docs/board.md#after)).
+   In a shared workspace, `tsk claim T12` atomically takes an eligible task as your actor. It needs a connection, and does not launch an agent ([claim](https://gettsk.sh/docs/cli.md#claim)).
 10. **Steps are the user's plan.** Add them only when the user wants order of work tracked, never
     for your own bookkeeping ([steps](https://gettsk.sh/docs/cli.md#steps)).
 11. **Many tasks at once:** `cat plan.json | tsk add`; on exit 1, retry only the `failed` items

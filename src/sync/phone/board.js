@@ -151,7 +151,7 @@ login.addEventListener('submit', async event => {
   token.value = '';
   if (!secret) return;
   session?.stop.abort();
-  const current = {headers: {'X-Tsk-Protocol': '5', Authorization: `Bearer ${secret}`}, stop: new AbortController(), cursor: 0};
+  const current = {headers: {'X-Tsk-Protocol': '6', Authorization: `Bearer ${secret}`}, stop: new AbortController(), cursor: 0};
   session = current;
   message.textContent = 'Signing in…';
   try {

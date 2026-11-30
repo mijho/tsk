@@ -82,8 +82,8 @@ call. One op is one undo-entry boundary; a bulk verb is one `Batch` op.
 ## Claims
 
 `tsk claim T12` is a server-side compare-and-set: open/ready → started with assignee =
-actor. Online only. A held claim lets that actor keep writing the task offline. A second
-claim is refused. A stale claim is flagged, never auto-released (human status is truth).
+actor. Online only and never queued; normal edits can still queue offline. A second
+claim is refused. The claim does not launch agents. Stale-claim flags are tracked in T28.
 
 ## Server
 
@@ -126,6 +126,7 @@ claim is refused. A stale claim is flagged, never auto-released (human status is
   not gain undo history.
 - Protocol 5 adds host-tagged dispatch records. Clients refresh their cached snapshot
   and keep their previous cursor floor and pending writes, as with protocol 2.
+- Protocol 6 adds the standalone `Claim` operation.
 - Runs under systemd on the VM. Buffered ingress keeps partial uploads and slow
   readers away from the authority worker. Exe.dev fronts HTTPS; CLI clients can
   use an SSH tunnel. See `deploy/tsk-sync/README.md` for installation, the

@@ -278,7 +278,7 @@ fn accept(state: &mut DomainState, op: &Op) -> Result<Vec<Release>, String> {
 /// Refuse host-only actions and require shared dispatch records to be standalone.
 fn server_refusal(op: &Op) -> Option<&'static str> {
     match &op.intent {
-        Intent::RecordSharedDispatch { .. } => None,
+        Intent::RecordSharedDispatch { .. } | Intent::Claim { .. } => None,
         intent => refusal(intent),
     }
 }
@@ -288,6 +288,7 @@ fn refusal(intent: &Intent) -> Option<&'static str> {
     match intent {
         Intent::Transaction { intents } => intents.iter().find_map(refusal),
         Intent::Undo => Some("not-on-server: undo must be its own operation"),
+        Intent::Claim { .. } => Some("not-on-server: claim must be its own operation"),
         Intent::Dispatch { .. } => {
             Some("not-on-server: local host actions are not shared operations")
         }
@@ -977,6 +978,49 @@ mod tests {
             authority.state().get(task).unwrap().status,
             HumanStatus::Open
         );
+    }
+
+    #[test]
+    fn only_first_claim_wins_and_the_winners_queued_edit_replays() {
+        let db = TempDb::new();
+        let mut authority = db.authority();
+        let task = Uuid::new_v4();
+        authority.submit("you", &[create(task, "before")]).unwrap();
+        let claim = |actor| Op::local(actor, Intent::Claim { task });
+        let first = claim("alice");
+        assert!(matches!(
+            authority.submit("alice", &[first.clone()]).unwrap()[0],
+            OpResult::Accepted { seq: 2, .. }
+        ));
+        assert!(matches!(
+            &authority.submit("bob", &[claim("bob")]).unwrap()[0],
+            OpResult::Rejected { reason, .. } if reason.starts_with("not-claimable:")
+        ));
+        assert!(matches!(
+            authority.submit("alice", &[first]).unwrap()[0],
+            OpResult::Accepted { seq: 2, .. }
+        ));
+        let mut offline = authority.state().clone();
+        let edit = Op::local(
+            "alice",
+            Intent::EditTask {
+                task,
+                patch: Box::new(crate::domain::TaskPatch {
+                    title: Some("edited offline".into()),
+                    ..Default::default()
+                }),
+            },
+        );
+        offline.apply(&edit).unwrap();
+        assert!(matches!(
+            authority.submit("alice", &[edit]).unwrap()[0],
+            OpResult::Accepted { seq: 3, .. }
+        ));
+        let task = authority.state().get(task).unwrap();
+        assert_eq!(task.status, HumanStatus::Started);
+        assert_eq!(task.assignee.as_deref(), Some("alice"));
+        assert_eq!(task.title, "edited offline");
+        assert!(task.dispatch.is_none());
     }
 
     #[test]

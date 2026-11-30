@@ -96,6 +96,71 @@ fn open_outbox(dir: &Path, config: &Config) -> Result<Outbox, String> {
     Outbox::open(dir, config).map_err(outbox_error)
 }
 
+pub(super) fn claim(
+    dir: &Path,
+    address: super::parser::TaskAddress,
+) -> Result<(u64, String), (String, u8)> {
+    let config = config(dir)
+        .map_err(|error| (error, 3))?
+        .ok_or_else(|| ("online-only: claim needs a shared workspace".into(), 1))?;
+    let client = Client::new(&config);
+    let store_error = |error| (error, 3);
+    let mut outbox = open_outbox(dir, &config).map_err(store_error)?;
+    let state = refresh(&config, &client, &mut outbox).map_err(store_error)?;
+    if outbox.first().is_some() {
+        return Err((
+            "claim needs a connection and an empty write queue".into(),
+            1,
+        ));
+    }
+    let (id, number) = state
+        .tasks()
+        .iter()
+        .find(|task| address.matches(task))
+        .and_then(|task| task.number.map(|number| (task.id, number)))
+        .ok_or_else(|| {
+            (
+                format!("unknown-task: {} is not on the board", address.display()),
+                1,
+            )
+        })?;
+    let op = Op::local(&config.actor, Intent::Claim { task: id });
+    // Do not enqueue: a disconnected claim must never run on reconnect.
+    let result = client
+        .push(std::slice::from_ref(&op))
+        .map_err(|error| match error {
+            ClientError::Http(403) => ("read-only: this token cannot claim tasks".into(), 1),
+            _ => (
+                format!("{error}; claim outcome unknown, check the task before retrying"),
+                3,
+            ),
+        })?;
+    match &result[0] {
+        OpResult::Accepted { seq, .. } => {
+            let cache = (|| {
+                let (snapshot, observed) = client
+                    .pull(outbox.confirmed(), Some(&op))
+                    .map_err(|error| error.to_string())?;
+                if observed != Some(*seq) {
+                    return Err(format!(
+                        "authority log did not confirm operation {} at sequence {seq}",
+                        op.id
+                    ));
+                }
+                outbox.confirm(snapshot).map_err(outbox_error)
+            })();
+            cache.map_err(|error| {
+                (
+                    format!("claimed T{number} on the server, but local sync failed: {error}"),
+                    3,
+                )
+            })?;
+            Ok((number, config.actor))
+        }
+        OpResult::Rejected { reason, .. } => Err((reason.clone(), 1)),
+    }
+}
+
 /// None means the authority is unreachable; its cached projection remains usable.
 fn flush(client: &Client, outbox: &mut Outbox) -> Result<Option<Numbers>, String> {
     let mut assigned = Numbers::new();
@@ -516,7 +581,15 @@ token = "{token}"
         assert_eq!(rows(&["list", "--all", "--json"]), serde_json::json!([]));
         let first = run(&["add", "--title", "made online", "--desk"]);
         assert_eq!(first.code, 0, "{first:?}");
+        let claimed = run(&["claim", "T1"]);
+        assert_eq!(claimed.code, 0, "{claimed:?}");
+        assert_eq!(claimed.stdout, "claimed T1 as @alice\n");
         go(false);
+        let cached = rows(&["list", "T1", "--json"]);
+        assert_eq!(cached[0]["status"], "started");
+        assert_eq!(cached[0]["assignee"], "alice");
+        let edit = run(&["edit", "T1", "--title", "edited under claim offline"]);
+        assert_eq!(edit.code, 0, "{edit:?}");
         let added = run(&["add", "--title", "made offline", "--desk", "--json"]);
         assert_eq!(added.code, 0, "{added:?}");
         let added: serde_json::Value = serde_json::from_str(&added.stdout).unwrap();
@@ -559,13 +632,22 @@ token = "{token}"
         assert_eq!(missing.code, 1, "{missing:?}");
         assert!(missing.stderr.contains("unknown-task"), "{missing:?}");
 
-        // Online again: the next command confirms it, and the same task shows T1.
+        // Online again: the next command confirms the edit and the provisional create.
         go(true);
         let confirmed = rows(&["list", short, "--json"]);
         assert_eq!(confirmed[0]["id"], id.as_str());
         assert_eq!(confirmed[0]["number"], 2);
         assert!(confirmed[0].get("provisional").is_none());
         assert_eq!(rows(&["list", "T2", "--json"])[0]["id"], id.as_str());
+        assert_eq!(
+            rows(&["list", "T1", "--json"])[0]["title"],
+            "edited under claim offline"
+        );
+        go(false);
+        let refused = run(&["claim", "T2"]);
+        assert_ne!(refused.code, 0, "{refused:?}");
+        go(true);
+        assert_eq!(rows(&["list", "T2", "--json"])[0]["status"], "open");
     }
 }
 

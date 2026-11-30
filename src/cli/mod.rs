@@ -149,6 +149,7 @@ fn run_verb<R: Read>(
         Some("checks") => run_checks(args),
         Some("list") => run_list(args, terminal_width),
         Some("status") => run_status(args),
+        Some("claim") => run_claim(args),
         Some("reply") => run_reply(args),
         Some("dispatch") => run_dispatch(args),
         Some("clean") => run_clean(args),
@@ -166,7 +167,7 @@ fn run_verb<R: Read>(
             run_archive(args, verb, archive)
         }
         _ => presenter::usage(
-            "expected add, steps, checks, list, status, reply, dispatch, clean, edit, trash, backup, restore, archive, unarchive, or project command",
+            "expected add, steps, checks, list, status, claim, reply, dispatch, clean, edit, trash, backup, restore, archive, unarchive, or project command",
         ),
     }
 }
@@ -193,6 +194,7 @@ fn run_help(args: Vec<String>) -> CliOutput {
             "checks" => presenter::checks_help(),
             "list" => presenter::list_help(None),
             "status" => presenter::status_help(),
+            "claim" => presenter::claim_help(),
             "reply" => presenter::reply_help(),
             "dispatch" => presenter::dispatch_help(),
             "clean" => presenter::clean_help(),
@@ -632,8 +634,35 @@ fn run_edit(args: Vec<String>) -> CliOutput {
     }
 }
 
+fn run_claim(args: Vec<String>) -> CliOutput {
+    let input = match parser::parse_task_verb(&args, "claim") {
+        Ok(input) => input,
+        Err(reason) => return online_refusal("claim", &reason, 2),
+    };
+    if input.help {
+        return presenter::claim_help();
+    }
+    let Some(task) = input.task else {
+        return online_refusal("claim", "task number or UUID is required", 2);
+    };
+    let dir = input
+        .state_dir
+        .unwrap_or_else(crate::store::default_state_dir);
+    match online::claim(&dir, task) {
+        Ok((number, actor)) => CliOutput {
+            stdout: format!(
+                "claimed T{number} as @{}\n",
+                crate::ui::terminal_text(&actor)
+            ),
+            stderr: String::new(),
+            code: 0,
+        },
+        Err((message, code)) => online_refusal("claim", &message, code),
+    }
+}
+
 fn run_archive(args: Vec<String>, verb: &'static str, archive: bool) -> CliOutput {
-    let input = match parser::parse_flag_archive(&args, verb) {
+    let input = match parser::parse_task_verb(&args, verb) {
         Ok(input) => input,
         Err(reason) => return presenter::archive_usage(verb, &reason),
     };
