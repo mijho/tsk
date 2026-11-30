@@ -101,6 +101,43 @@ fn trash_line_count(dir: &Path) -> usize {
 }
 
 #[test]
+fn deleted_listing_keeps_links_to_trashed_prerequisites() {
+    let dir = temp_state_dir("trashed-prerequisite");
+    let _guard = TempDirGuard(dir.clone());
+    for title in ["prerequisite", "dependent", "other"] {
+        let output = add_task(&dir, title);
+        assert_eq!(output.code, 0, "{output:?}");
+    }
+    let store = TaskStore::new(&dir);
+    let mut state = store.load().unwrap();
+    let dependent = state
+        .tasks()
+        .iter()
+        .find(|task| task.number == Some(2))
+        .unwrap()
+        .id;
+    state.set_after(dependent, &[1]).unwrap();
+    store.save(&state).unwrap();
+    trash_task(&dir, "dependent", "other");
+    trash_task(&dir, "prerequisite", "other");
+    let output = cli(vec![
+        "tsk".into(),
+        "list".into(),
+        "--deleted".into(),
+        "--json".into(),
+        "--desk".into(),
+        format!("--state-dir={}", dir.display()),
+    ]);
+    assert_eq!(output.code, 0, "{output:?}");
+    let rows: Vec<serde_json::Value> = serde_json::from_str(&output.stdout).unwrap();
+    let dependent = rows.iter().find(|row| row["number"] == 2).unwrap();
+    assert_eq!(
+        dependent["after"],
+        serde_json::json!([{"task": 1, "done": true}])
+    );
+}
+
+#[test]
 fn list_deleted_shows_a_trashed_task_with_its_number() {
     let dir = temp_state_dir("list-shows-trash");
     let _guard = TempDirGuard(dir.clone());
