@@ -156,13 +156,13 @@ fn replaying_a_sessions_ops_from_empty_gives_the_saved_state() {
 
     {
         // The host-free verbs in this script each perform at most one save.
-        let mut record = |f: &mut dyn FnMut()| {
-            let ((), ops) = record_ops(f);
+        let cli = |dir: &Path, args: &[&str]| {
+            let ((), ops) = record_ops(|| self::cli(dir, args));
             if !ops.is_empty() {
                 saves.borrow_mut().push(ops);
             }
         };
-        let mut cli = |dir: &Path, args: &[&str]| record(&mut || self::cli(dir, args));
+
         cli(dir, &["add", "-t", "first", "-n", "notes", "--desk"]);
         cli(
             dir,
@@ -170,7 +170,17 @@ fn replaying_a_sessions_ops_from_empty_gives_the_saved_state() {
         );
         cli(
             dir,
-            &["add", "-t", "in a project", "-p", &path, "--thread", "ship"],
+            &[
+                "add",
+                "-t",
+                "in a project",
+                "-p",
+                &path,
+                "--thread",
+                "ship",
+                "--assignee",
+                "dana",
+            ],
         );
         let plan = format!(
             r#"[{{"title": "planned", "project": null, "after": [1]}}, {{"title": "also", "project": "{path}"}}]"#
@@ -250,6 +260,8 @@ fn replaying_a_sessions_ops_from_empty_gives_the_saved_state() {
                 "which db?",
                 "--option",
                 "postgres",
+                "--on",
+                "dana",
             ],
         );
         cli(dir, &["reply", "T3", "use postgres"]);
@@ -260,6 +272,7 @@ fn replaying_a_sessions_ops_from_empty_gives_the_saved_state() {
             dir,
             &[
                 "status", "T5", "review", "--done", "built", "--check", "a", "--check", "a",
+                "--on", "dana",
             ],
         );
         cli(dir, &["checks", "T5", "set", "2", "failed"]);
@@ -283,6 +296,8 @@ fn replaying_a_sessions_ops_from_empty_gives_the_saved_state() {
     {
         // The board paints T2 and T5, both started; T4 sits in the folded inbox.
         board(&store, &mut saves, |run| {
+            run(Some(5), BoardIntent::OpenAssigneePicker);
+            run(None, BoardIntent::ConfirmListPicker);
             run(Some(2), BoardIntent::Complete);
             run(None, BoardIntent::Undo);
             run(Some(2), BoardIntent::SoftDelete);
@@ -330,6 +345,7 @@ fn replaying_a_sessions_ops_from_empty_gives_the_saved_state() {
         ["three", "two, done", "one", "four"]
     );
     let block = task(5).block.as_ref().expect("the board blocked T5");
+    assert_eq!(task(5).assigned(), Some(tsk_tui::domain::Assignee::you()));
     assert_eq!(block.why.as_deref(), Some("which port?"));
     assert_eq!(
         block.replies.last().map(|reply| reply.text.as_str()),
