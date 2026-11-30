@@ -67,7 +67,11 @@ fn step(store: &TaskStore, number: u64, index: usize) -> String {
 }
 
 /// Drive board intents on the saved store, saving each one that persists.
-fn board(store: &TaskStore, script: impl FnOnce(&mut dyn FnMut(Option<u64>, BoardIntent))) {
+fn board(
+    store: &TaskStore,
+    saves: &mut Vec<Vec<Op>>,
+    script: impl FnOnce(&mut dyn FnMut(Option<u64>, BoardIntent)),
+) {
     let mut domain = store.load().expect("load");
     let mut model = BoardModel::from_domain(&domain, None);
     let mut run = |target: Option<u64>, intent: BoardIntent| {
@@ -106,27 +110,33 @@ fn board(store: &TaskStore, script: impl FnOnce(&mut dyn FnMut(Option<u64>, Boar
                 "the cursor reached T{number}"
             );
         }
-        let outcome = apply_intent(&mut domain, &mut model, intent, None).expect("intent");
+        let (outcome, ops) =
+            record_ops(|| apply_intent(&mut domain, &mut model, intent, None).expect("intent"));
         if outcome == IntentOutcome::Persist {
             store.reload_merge_save(&mut domain).expect("save");
+            saves.push(ops);
             model.sync_from_domain(&domain);
+        } else {
+            assert!(ops.is_empty(), "board mutated without a save: {ops:?}");
         }
     };
     script(&mut run);
 }
 
-/// Replay `ops` on an empty state, saving through a store of its own after each one as each
-/// verb saved: numbers, undo pruning, and trash belong to the store, not to ops.
-fn replay(ops: &[Op]) -> DomainState {
+/// Replay on an empty state, keeping each save boundary: numbers, undo pruning, and
+/// trash belong to the store, not to individual ops.
+fn replay(saves: &[Vec<Op>]) -> DomainState {
     let dir = Temp::new("replayed");
     let store = TaskStore::new(&dir.0);
     let mut state = DomainState::new();
-    for op in ops {
-        let wire: Op =
-            serde_json::from_str(&serde_json::to_string(op).expect("encode")).expect("decode");
-        state
-            .apply(&wire)
-            .unwrap_or_else(|error| panic!("{error}: {wire:?}"));
+    for ops in saves {
+        for op in ops {
+            let wire: Op =
+                serde_json::from_str(&serde_json::to_string(op).expect("encode")).expect("decode");
+            state
+                .apply(&wire)
+                .unwrap_or_else(|error| panic!("{error}: {wire:?}"));
+        }
         store
             .reload_merge_save(&mut state)
             .expect("save the replay");
@@ -142,8 +152,17 @@ fn replaying_a_sessions_ops_from_empty_gives_the_saved_state() {
     let dir = temp.0.as_path();
     let store = TaskStore::new(dir);
     let path = project.0.to_string_lossy().into_owned();
+    let saves = std::cell::RefCell::new(Vec::new());
 
-    let ((), ops) = record_ops(|| {
+    {
+        // The host-free verbs in this script each perform at most one save.
+        let mut record = |f: &mut dyn FnMut()| {
+            let ((), ops) = record_ops(f);
+            if !ops.is_empty() {
+                saves.borrow_mut().push(ops);
+            }
+        };
+        let mut cli = |dir: &Path, args: &[&str]| record(&mut || self::cli(dir, args));
         cli(dir, &["add", "-t", "first", "-n", "notes", "--desk"]);
         cli(
             dir,
@@ -156,12 +175,19 @@ fn replaying_a_sessions_ops_from_empty_gives_the_saved_state() {
         let plan = format!(
             r#"[{{"title": "planned", "project": null, "after": [1]}}, {{"title": "also", "project": "{path}"}}]"#
         );
-        let output = run_with(
-            ["tsk", "add", "--state-dir", &dir.to_string_lossy()],
-            Cursor::new(plan.into_bytes()),
-            false,
-        );
-        assert_eq!(output.code, 0, "{}", output.stderr);
+        // Group the plan's creates too; unlike flag-form add, this invocation reads stdin.
+        {
+            let (output, ops) = record_ops(|| {
+                run_with(
+                    ["tsk", "add", "--state-dir", &dir.to_string_lossy()],
+                    Cursor::new(plan.as_bytes()),
+                    false,
+                )
+            });
+            assert_eq!(output.code, 0, "{}", output.stderr);
+            assert_eq!(ops.len(), 2, "both planned creates share a save");
+            saves.borrow_mut().push(ops);
+        }
         cli(
             dir,
             &[
@@ -251,9 +277,12 @@ fn replaying_a_sessions_ops_from_empty_gives_the_saved_state() {
         cli(dir, &["project", "archive", "Replayed"]);
         cli(dir, &["project", "unarchive", "Replayed"]);
         cli(dir, &["project", "title", &path, "--clear"]);
+    }
+    let mut saves = saves.into_inner();
 
+    {
         // The board paints T2 and T5, both started; T4 sits in the folded inbox.
-        board(&store, |run| {
+        board(&store, &mut saves, |run| {
             run(Some(2), BoardIntent::Complete);
             run(None, BoardIntent::Undo);
             run(Some(2), BoardIntent::SoftDelete);
@@ -278,9 +307,10 @@ fn replaying_a_sessions_ops_from_empty_gives_the_saved_state() {
             run(None, BoardIntent::Undo);
             run(Some(2), BoardIntent::File);
         });
-    });
+    }
 
-    assert!(ops.len() > 50, "the session applied {} ops", ops.len());
+    let op_count: usize = saves.iter().map(Vec::len).sum();
+    assert!(op_count > 50, "the session applied {op_count} ops");
     let saved = store.load().expect("load");
     let task = |number| {
         saved
@@ -307,9 +337,9 @@ fn replaying_a_sessions_ops_from_empty_gives_the_saved_state() {
     );
     assert!(task(2).archived && task(2).block.as_ref().is_some_and(|b| b.is_review()));
     assert_eq!(
-        serde_json::to_value(replay(&ops)).expect("replayed"),
+        serde_json::to_value(replay(&saves)).expect("replayed"),
         serde_json::to_value(&saved).expect("saved"),
         "replaying {} ops from empty gives the saved state",
-        ops.len()
+        op_count
     );
 }
