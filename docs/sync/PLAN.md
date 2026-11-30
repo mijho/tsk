@@ -84,9 +84,10 @@ call. One op is one undo-entry boundary; a bulk verb is one `Batch` op.
 `tsk claim T12` is a server-side compare-and-set: open/ready → started with assignee =
 actor. Claim requires the token actor to already be a canonical assignee, not the `me`
 alias. It never folds two distinct identities into one label. Online only and never queued;
-normal edits can still queue offline. A second
-claim is refused. The claim does not launch agents. After 24 hours from the claim's
-timestamp, an active claim is flagged without changing status or ownership.
+normal edits can still queue offline. A second claim is refused. The claim does not
+launch agents. After 24 hours from the claim's timestamp, the phone board flags an
+active claim without changing status or ownership. The shared terminal warning (T39)
+depends on the terminal replica (T25).
 
 ## Server
 

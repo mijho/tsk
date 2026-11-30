@@ -6143,9 +6143,7 @@ fn build_list_rows_inner(
         // its label, then step progress; the peek says it in its own lines, so the peek's
         // footer keeps the plain label.
         let row_meta = fit_row_meta(
-            task.claim_stale_at()
-                .filter(|at| *at <= model.now)
-                .map(|_| "Stale claim".to_owned()),
+            None,
             row_wait_label(task, model.tasks),
             row_step_label(task),
             Some(meta.clone()),
