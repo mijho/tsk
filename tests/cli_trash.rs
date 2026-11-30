@@ -116,10 +116,19 @@ fn deleted_listing_keeps_links_to_trashed_prerequisites() {
         .find(|task| task.number == Some(2))
         .unwrap()
         .id;
-    state.set_after(dependent, &[1]).unwrap();
+    let prerequisite = state
+        .tasks()
+        .iter()
+        .find(|task| task.number == Some(1))
+        .unwrap()
+        .id;
+    state.set_after(dependent, &[prerequisite]).unwrap();
     store.save(&state).unwrap();
     trash_task(&dir, "dependent", "other");
-    trash_task(&dir, "prerequisite", "other");
+    // A fresh undoable action moves the prerequisite's delete out of the undo slot.
+    assert_eq!(add_task(&dir, "later").code, 0);
+    trash_task(&dir, "prerequisite", "later");
+    assert_eq!(trash_line_count(&dir), 2);
     let output = cli(vec![
         "tsk".into(),
         "list".into(),
