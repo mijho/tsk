@@ -989,7 +989,9 @@ mod tests {
         let claim = |actor| Op::local(actor, Intent::Claim { task });
         let first = claim("alice");
         assert!(matches!(
-            authority.submit("alice", &[first.clone()]).unwrap()[0],
+            authority
+                .submit("alice", std::slice::from_ref(&first))
+                .unwrap()[0],
             OpResult::Accepted { seq: 2, .. }
         ));
         assert!(matches!(

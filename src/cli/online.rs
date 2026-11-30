@@ -589,7 +589,12 @@ token = "{token}"
         assert_eq!(cached[0]["status"], "started");
         assert_eq!(cached[0]["assignee"], "alice");
         let edit = run(&["edit", "T1", "--title", "edited under claim offline"]);
-        assert_eq!(edit.code, 0, "{edit:?}");
+        assert_eq!(edit.code, 3, "{edit:?}");
+        assert!(edit.stderr.contains("queued offline"), "{edit:?}");
+        assert_eq!(
+            rows(&["list", "T1", "--json"])[0]["title"],
+            "edited under claim offline"
+        );
         let added = run(&["add", "--title", "made offline", "--desk", "--json"]);
         assert_eq!(added.code, 0, "{added:?}");
         let added: serde_json::Value = serde_json::from_str(&added.stdout).unwrap();

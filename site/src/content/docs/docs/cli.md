@@ -280,7 +280,9 @@ tsk claim T12
 
 The server starts the task and assigns it to your signed-in actor in one change. It never launches an agent. Only active, open or ready tasks with no unfinished prerequisites can be claimed.
 
-If two people claim at once, only one succeeds. Claiming requires a connection and is never queued. Later edits can still queue offline. If the claim's outcome is unknown, check the task before retrying.
+If two people claim at once, only one succeeds. Claiming requires a connection and is never queued. Later edits can still queue offline.
+
+An ineligible task or a read-only token causes a refusal (exit 1). A sync or store error exits 3. If the claim's outcome is unknown, check the task before retrying.
 
 ## status
 
