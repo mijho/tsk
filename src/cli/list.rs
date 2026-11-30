@@ -638,6 +638,11 @@ fn deleted_rows(
             && thread_filter.admits(task)
             && assignee.is_none_or(|assignee| task.assignee.as_deref() == Some(assignee))
     };
+    let trash_numbers: std::collections::BTreeMap<_, _> = trash
+        .iter()
+        .filter(|line| !line.task.is_notice())
+        .filter_map(|line| Some((line.task.id, line.task.number?)))
+        .collect();
     let mut dated: Vec<(std::time::SystemTime, ListRow)> = domain
         .tasks()
         .iter()
@@ -645,7 +650,7 @@ fn deleted_rows(
         .map(|task| {
             (
                 task.soft_deleted_at().unwrap_or(task.updated_at),
-                row_for(task, domain),
+                row_for_with_trash(task, domain, Some(&trash_numbers)),
             )
         })
         .collect();
@@ -656,7 +661,10 @@ fn deleted_rows(
         if live_ids.contains(&line.task.id) || !in_view(&line.task) {
             continue;
         }
-        dated.push((line.deleted_at, row_for(&line.task, domain)));
+        dated.push((
+            line.deleted_at,
+            row_for_with_trash(&line.task, domain, Some(&trash_numbers)),
+        ));
     }
     dated.sort_by(|(left, _), (right, _)| right.cmp(left));
     Ok(ListResult {
@@ -671,7 +679,14 @@ fn deleted_rows(
 }
 
 fn row_for(task: &crate::domain::Task, domain: &DomainState) -> ListRow {
-    let waiting = domain.waiting_on(task);
+    row_for_with_trash(task, domain, None)
+}
+
+fn row_for_with_trash(
+    task: &crate::domain::Task,
+    domain: &DomainState,
+    trash_numbers: Option<&std::collections::BTreeMap<Uuid, u64>>,
+) -> ListRow {
     ListRow {
         id: task.id,
         number: task.number,
@@ -691,12 +706,19 @@ fn row_for(task: &crate::domain::Task, domain: &DomainState) -> ListRow {
         assignee_kind: task.assignee.as_ref().map(|_| task.assignee_kind.name()),
         base: task.base.clone(),
         due: task.due.clone(),
-        after: domain
-            .after_numbers(task)
-            .into_iter()
-            .map(|number| AfterLink {
-                task: number,
-                done: !waiting.contains(&number),
+        after: task
+            .after
+            .iter()
+            .filter_map(|id| match domain.get(*id) {
+                Some(prerequisite) if !prerequisite.is_notice() => Some(AfterLink {
+                    task: prerequisite.number?,
+                    done: prerequisite.soft_deleted || prerequisite.status == HumanStatus::Done,
+                }),
+                Some(_) => None,
+                None => Some(AfterLink {
+                    task: *trash_numbers?.get(id)?,
+                    done: true,
+                }),
             })
             .collect(),
         before: task

@@ -34,6 +34,10 @@ first added in the same Unreleased section is not an entry: edit that entry inst
 
 - A released task whose status you change before its agent launches keeps that status if the launch fails, and the status row says `not launched` ([after](https://gettsk.sh/docs/board/#after)).
 
+### Fixed
+
+- `tsk list --deleted --json` includes prerequisites that are also in the trash and marks them done.
+
 ## v0.14.1
 
 ### Added

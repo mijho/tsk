@@ -208,7 +208,7 @@ tsk list --all --thread release --json
 | `thread`, `assignee`, `base` | Thread, assignee name, and explicit base branch, each `null` when unset. An assignee of `you` is you |
 | `due` | The due day as `YYYY-MM-DD`. The key is absent when the task has none |
 | `assignee_kind` | `agent` for an agent profile, `person` for you or a named person, `null` when unassigned |
-| `after` | Tasks this one runs after, in order, each `{"task": 202, "done": false}`. A task gone from the board reads as done |
+| `after` | Tasks this one runs after, in order, each `{"task": 202, "done": false}`. Deleted prerequisites count as done. The `--deleted` output includes links to prerequisites in the trash |
 | `before` | Numbers of the tasks that run after this one |
 | `steps_done`, `steps_total` | Checked steps and all steps, `0` for a task without steps |
 | `block` | The open block, below. Absent when there is none |
