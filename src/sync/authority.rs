@@ -1065,7 +1065,9 @@ mod tests {
         let db = TempDb::new();
         let mut authority = db.authority();
         let task = Uuid::new_v4();
-        authority.submit("you", &[create(task, "still open")]).unwrap();
+        authority
+            .submit("you", &[create(task, "still open")])
+            .unwrap();
         for actor in ["me", "two words"] {
             let claim = Op::local(actor, Intent::Claim { task });
             assert!(matches!(

@@ -480,8 +480,14 @@ impl DomainState {
                         prerequisites,
                     });
                 }
+                let assignee = super::normalize_thread(actor)
+                    .ok()
+                    .filter(|name| name != "me" && (name != super::OWNER || actor == super::OWNER))
+                    .ok_or(ApplyError::InvalidIntent(
+                        "invalid-assignee: your actor is not a valid assignee name",
+                    ))?;
                 self.set_status_by(*task, HumanStatus::Started, actor)?;
-                self.restore_assignee(*task, Some(actor.into()), super::AssigneeKind::Person)?;
+                self.restore_assignee(*task, Some(assignee), super::AssigneeKind::Person)?;
                 true
             }
             Intent::SetStatus {
@@ -692,6 +698,10 @@ impl DomainState {
             Intent::SetAssignee { tasks, .. } => {
                 fields = vec![SharedField::Assignee];
                 tasks
+            }
+            Intent::Claim { task } => {
+                fields = vec![SharedField::Assignee];
+                std::slice::from_ref(task)
             }
             Intent::SetBase { tasks, .. } => {
                 fields = vec![SharedField::Base];
