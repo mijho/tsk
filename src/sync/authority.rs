@@ -1049,6 +1049,29 @@ mod tests {
     }
 
     #[test]
+    fn phone_flags_an_old_claim_without_releasing_the_task() {
+        use std::time::{Duration, SystemTime};
+
+        let db = TempDb::new();
+        let mut authority = db.authority();
+        let task = Uuid::new_v4();
+        authority
+            .submit("you", &[create(task, "long-running")])
+            .unwrap();
+        let mut claim = Op::local("alice", Intent::Claim { task });
+        claim.at = SystemTime::now() - Duration::from_secs(48 * 60 * 60);
+        assert!(matches!(
+            authority.submit("alice", &[claim]).unwrap()[0],
+            OpResult::Accepted { seq: 2, .. }
+        ));
+        let snapshot = super::super::phone::snapshot(2, authority.state());
+        let row = &snapshot["sections"][1]["tasks"][0];
+        assert_eq!(row["stale_claim"], true);
+        assert_eq!(row["status"], "started");
+        assert_eq!(row["assignee"], "alice");
+    }
+
+    #[test]
     fn only_first_claim_wins_and_the_winners_queued_edit_replays() {
         let db = TempDb::new();
         let mut authority = db.authority();
