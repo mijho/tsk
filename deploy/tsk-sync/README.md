@@ -25,6 +25,9 @@ ssh -N -L 127.0.0.1:8787:127.0.0.1:8787 user@vm.exe.xyz
 Set `endpoint = "http://127.0.0.1:8787"` in the CLI's `sync.toml`. The tsk bearer
 token is still required through the tunnel.
 
+For the phone board, issue a dedicated `--read` token and open `/` on the HTTPS
+ingress. This does not change the desktop terminal at port 8000.
+
 The daily SQLite online backup goes to `/var/lib/tsk-sync/backups/`. The timer retains
 roughly two weeks. A backup contains tasks and bearer-token hashes. Don't put it in Git
 or make it available through the HTTP proxy. Copy it to an approved private off-VM

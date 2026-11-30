@@ -8,6 +8,7 @@ use tiny_http::{Header, Method, Request, Response, Server};
 
 use super::authority::Authority;
 use super::events::Events;
+use super::phone;
 use super::tokens::{Grant, Scope};
 use crate::domain::Op;
 
@@ -81,6 +82,21 @@ impl SyncServer {
     }
 
     fn respond(&mut self, request: &mut Request) -> Reply {
+        if let Some((mime, body)) = phone::asset(request.url()) {
+            if !matches!(request.method(), Method::Get | Method::Head) {
+                return method_not_allowed("GET, HEAD");
+            }
+            let response = Response::from_data(body).with_header(header("Content-Type", mime))
+                .with_header(header("Cache-Control", "no-cache"))
+                .with_header(header("X-Content-Type-Options", "nosniff"))
+                .with_header(header("Referrer-Policy", "no-referrer"))
+                .with_header(header("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; manifest-src 'self'; worker-src 'self'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'"));
+            return if request.url() == "/phone/worker.js" {
+                response.with_header(header("Service-Worker-Allowed", "/"))
+            } else {
+                response
+            };
+        }
         match (request.method(), request.url()) {
             (Method::Get, "/health") => match self.authority.op_count() {
                 Ok(ops) => json(
@@ -99,7 +115,7 @@ impl SyncServer {
         }
     }
 
-    /// Every endpoint but `/health` needs a bearer token; pushing needs write scope.
+    /// Data endpoints need a bearer token; pushing needs write scope.
     fn authorized(&mut self, request: &mut Request) -> Reply {
         let grant = match self.grant(request) {
             Ok(grant) => grant,
@@ -111,6 +127,14 @@ impl SyncServer {
                 &format!("{}'s token is read-only: it cannot push ops", grant.actor),
             ),
             (Method::Post, "/ops") => self.post_ops(request, &grant.actor),
+            (Method::Get, "/phone/snapshot") if grant.scope != Scope::Read => {
+                text(403, "the phone board needs a read-only token")
+            }
+            (Method::Get, "/phone/snapshot") => json(
+                200,
+                phone::snapshot(self.authority.seq(), self.authority.state()),
+            )
+            .with_header(header("Cache-Control", "no-store")),
             (Method::Get, "/snapshot") => json(
                 200,
                 serde_json::json!({
@@ -121,6 +145,7 @@ impl SyncServer {
             (Method::Get, url) if url == "/ops" || url.starts_with("/ops?") => self.get_ops(url),
             (_, "/ops") => method_not_allowed("GET, POST"),
             (_, "/snapshot") => method_not_allowed("GET"),
+            (_, "/phone/snapshot") => method_not_allowed("GET"),
             (_, url) if url.starts_with("/ops?") => method_not_allowed("GET"),
             _ => text(404, "not found"),
         }
@@ -249,6 +274,10 @@ fn json(status: u16, body: serde_json::Value) -> Reply {
     Response::from_string(body.to_string())
         .with_status_code(status)
         .with_header(Header::from_bytes("Content-Type", "application/json").expect("header"))
+}
+
+fn header(name: &str, value: &str) -> Header {
+    Header::from_bytes(name, value).expect("valid response header")
 }
 
 /// The `after` and `limit` of a `GET /ops` query. `after` is required; `limit` defaults to

@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#ffffff">
+<title>tsk phone board</title>
+<link rel="manifest" href="/phone/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/phone/icon-192.png">
+<link rel="stylesheet" href="/phone/board.css">
+<script defer src="/phone/board.js"></script>
+</head>
+<body>
+<main>
+<header><h1>tsk <span>phone board</span></h1><button type="button" id="sign-out" hidden>Sign out</button></header>
+<form id="login">
+  <label for="token">Read-only token</label>
+  <input id="token" type="password" autocapitalize="none" autocomplete="off" spellcheck="false" required>
+  <button>Sign in</button>
+</form>
+<p id="message" role="status"></p>
+<div id="sections" hidden></div>
+</main>
+</body>
+</html>

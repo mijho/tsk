@@ -98,11 +98,13 @@ claim is refused. A stale claim is flagged, never auto-released (human status is
   are refused, alone or nested. A shared record requires the current task revision.
   Only the same actor and host can replace it. Recording does not launch or clean
   anything or change task status. Neither the CLI nor the board submits dispatches yet.
-- Endpoints: `POST /ops`, `GET /snapshot`, `GET /ops?after=N`, `GET /events` (SSE),
-  `GET /` (PWA). Bearer token per actor; actor lands in every history event.
+- Endpoints: `POST /ops`, `GET /snapshot`, `GET /ops?after=N`, `GET /events` (SSE).
+  `GET /` serves the public phone sign-in shell. The phone app fetches a board
+  projection from `/phone/snapshot` with a read-only token and follows `/events`.
+  The phone app keeps the token in memory and does not cache task data.
 - Tokens: `tsk-sync token add <config> <actor> [--read]` prints one once; the database
-  keeps its SHA-256 hash, actor, and scope (`write` or `read`). Every endpoint but
-  `/health` needs `Authorization: Bearer <token>` (401 without one); `POST /ops` needs
+  keeps its SHA-256 hash, actor, and scope (`write` or `read`). Data endpoints need
+  `Authorization: Bearer <token>` (401 without one); `POST /ops` needs
   write scope (403). The token's actor is the op's actor: an op naming another is refused
   `actor-mismatch`. Ops keep their client `at`, so offline work keeps its time.
 - The server reserves `you` for the workspace maintainer. Provision it explicitly with
@@ -110,7 +112,7 @@ claim is refused. A stale claim is flagged, never auto-released (human status is
   casing. Remote commands use their token's configured actor, not `[board] me` or
   `TSK_AGENT`. Those local settings do not grant maintainer permissions remotely.
 - Protocol version in every request; the server refuses below its minimum. The strict
-  unknown-field rule moves from the file to the protocol. Every request but `/health`
+  unknown-field rule moves from the file to the protocol. Every data request
   carries `X-Tsk-Protocol: <n>`; a missing, malformed, repeated, lower-than-minimum, or
   higher-than-server value answers 426 `{"error", "client", "minimum", "server"}`, before
   the token is checked. `/health` reports `protocol_version` and `min_protocol_version`.

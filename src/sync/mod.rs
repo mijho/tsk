@@ -5,6 +5,7 @@ pub mod authority;
 pub mod config;
 pub mod db;
 mod events;
+mod phone;
 pub mod server;
 pub mod tokens;
 

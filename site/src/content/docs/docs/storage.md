@@ -77,6 +77,12 @@ Keep `sync.toml` private and out of version control. To use local mode, select a
 
 Clients can subscribe to the shared server's `/events` stream to hear when new changes are ready to fetch. The CLI and terminal board do not subscribe yet.
 
+### Phone board
+
+Open the shared workspace's HTTPS address from your phone. Sign in with a read-only token from the maintainer. Tap a task to read its details.
+
+Use your browser's Add to Home Screen or Install menu to install the board. Sign in again when you reopen it. The phone board needs a connection and does not change the desktop terminal.
+
 ## Configuration
 
 `config.toml` in the state directory holds agent profiles, project settings, the worktree location, the merge method, board defaults, and [backup targets](#settings).
