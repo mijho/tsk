@@ -1022,10 +1022,10 @@ mod tests {
         let task = Uuid::new_v4();
         authority.submit("you", &[create(task, "before")]).unwrap();
         let claim = |actor| Op::local(actor, Intent::Claim { task });
-        let first = claim("alice");
+        let first = claim("Alice");
         assert!(matches!(
             authority
-                .submit("alice", std::slice::from_ref(&first))
+                .submit("Alice", std::slice::from_ref(&first))
                 .unwrap()[0],
             OpResult::Accepted { seq: 2, .. }
         ));
@@ -1034,12 +1034,12 @@ mod tests {
             OpResult::Rejected { reason, .. } if reason.starts_with("not-claimable:")
         ));
         assert!(matches!(
-            authority.submit("alice", &[first]).unwrap()[0],
+            authority.submit("Alice", &[first]).unwrap()[0],
             OpResult::Accepted { seq: 2, .. }
         ));
         let mut offline = authority.state().clone();
         let edit = Op::local(
-            "alice",
+            "Alice",
             Intent::EditTask {
                 task,
                 patch: Box::new(crate::domain::TaskPatch {
@@ -1050,7 +1050,7 @@ mod tests {
         );
         offline.apply(&edit).unwrap();
         assert!(matches!(
-            authority.submit("alice", &[edit]).unwrap()[0],
+            authority.submit("Alice", &[edit]).unwrap()[0],
             OpResult::Accepted { seq: 3, .. }
         ));
         let task = authority.state().get(task).unwrap();
@@ -1058,6 +1058,24 @@ mod tests {
         assert_eq!(task.assignee.as_deref(), Some("alice"));
         assert_eq!(task.title, "edited offline");
         assert!(task.dispatch.is_none());
+    }
+
+    #[test]
+    fn actors_without_valid_assignee_names_cannot_claim() {
+        let db = TempDb::new();
+        let mut authority = db.authority();
+        let task = Uuid::new_v4();
+        authority.submit("you", &[create(task, "still open")]).unwrap();
+        for actor in ["me", "two words"] {
+            let claim = Op::local(actor, Intent::Claim { task });
+            assert!(matches!(
+                &authority.submit(actor, &[claim]).unwrap()[0],
+                OpResult::Rejected { reason, .. } if reason.starts_with("invalid-assignee:")
+            ));
+        }
+        let task = authority.state().get(task).unwrap();
+        assert_eq!(task.status, HumanStatus::Open);
+        assert!(task.assignee.is_none());
     }
 
     #[test]
