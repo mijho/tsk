@@ -400,14 +400,17 @@ fn clean_cli_help_and_success_report_each_removed_resource() {
         .expect("task");
     let mut launch = FakeHost::default();
     store.save(&state).expect("save");
-    dispatch::run_with_host(
-        TaskAddress::Number(1),
-        false,
-        Some(dir.clone()),
-        HostKind::Herdr,
-        &mut launch,
-    )
-    .expect("dispatch");
+    let baseline = store.load().expect("load replay baseline");
+    let ((), dispatch_ops) = tsk_tui::domain::record_ops(|| {
+        dispatch::run_with_host(
+            TaskAddress::Number(1),
+            false,
+            Some(dir.clone()),
+            HostKind::Herdr,
+            &mut launch,
+        )
+        .expect("dispatch");
+    });
 
     let mut host = FakeHost {
         inspection: Some(CleanupInspection {
@@ -424,21 +427,25 @@ fn clean_cli_help_and_success_report_each_removed_resource() {
         }),
         ..FakeHost::default()
     };
-    let result = clean::run_with_host(
-        TaskAddress::Number(1),
-        Some(dir.clone()),
-        HostKind::Herdr,
-        &mut host,
-    )
-    .expect("clean");
+    let (result, clean_ops) = tsk_tui::domain::record_ops(|| {
+        clean::run_with_host(
+            TaskAddress::Number(1),
+            Some(dir.clone()),
+            HostKind::Herdr,
+            &mut host,
+        )
+        .expect("clean")
+    });
     assert_eq!(result.worktree, WorktreeCleanup::Removed);
     assert_eq!(host.removed, 1);
-    assert!(
-        store.load().unwrap().tasks()[0]
-            .dispatch
-            .as_ref()
-            .unwrap()
-            .cleaned
+    let saved = store.load().unwrap();
+    assert!(saved.tasks()[0].dispatch.as_ref().unwrap().cleaned);
+    assert!(!dispatch_ops.is_empty() && !clean_ops.is_empty());
+    let replayed = super::op_replay::replay_from(baseline, &[dispatch_ops, clean_ops]);
+    assert_eq!(
+        serde_json::to_value(replayed).unwrap(),
+        serde_json::to_value(saved).unwrap(),
+        "the host-free replay reproduces dispatch and cleanup"
     );
     fs::remove_dir_all(dir).expect("cleanup");
 }

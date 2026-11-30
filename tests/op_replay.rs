@@ -125,10 +125,13 @@ fn board(
 
 /// Replay on an empty state, keeping each save boundary: numbers, undo pruning, and
 /// trash belong to the store, not to individual ops.
-fn replay(saves: &[Vec<Op>]) -> DomainState {
+pub(super) fn replay_from(mut state: DomainState, saves: &[Vec<Op>]) -> DomainState {
     let dir = Temp::new("replayed");
     let store = TaskStore::new(&dir.0);
-    let mut state = DomainState::new();
+    if !state.tasks().is_empty() {
+        store.save(&state).expect("save replay baseline");
+        state = store.load().expect("load replay baseline");
+    }
     for ops in saves {
         for op in ops {
             let wire: Op =
@@ -353,7 +356,7 @@ fn replaying_a_sessions_ops_from_empty_gives_the_saved_state() {
     );
     assert!(task(2).archived && task(2).block.as_ref().is_some_and(|b| b.is_review()));
     assert_eq!(
-        serde_json::to_value(replay(&saves)).expect("replayed"),
+        serde_json::to_value(replay_from(DomainState::new(), &saves)).expect("replayed"),
         serde_json::to_value(&saved).expect("saved"),
         "replaying {} ops from empty gives the saved state",
         op_count
