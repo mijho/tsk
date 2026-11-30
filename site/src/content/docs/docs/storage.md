@@ -79,7 +79,7 @@ Clients can subscribe to the shared server's `/events` stream to hear when new c
 
 ### Phone board
 
-Open the shared workspace's HTTPS address from your phone. Sign in with a read-only token from the maintainer. Tap a task to read its details.
+Open the shared workspace's HTTPS address from your phone. Sign in with a read-only token from the maintainer. Tap a task to read its details, including review checks and blocked-task response options.
 
 Use your browser's Add to Home Screen or Install menu to install the board. Sign in again when you reopen it. The phone board needs a connection and does not change the desktop terminal.
 

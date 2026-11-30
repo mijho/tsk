@@ -13,6 +13,13 @@ function element(tag, text) {
   return node;
 }
 
+function detailList(parent, label, lines) {
+  if (!lines?.length) return;
+  const list = element('ul');
+  for (const line of lines) list.append(element('li', line));
+  parent.append(element('h3', label), list);
+}
+
 function render(board) {
   const open = new Set([...sections.querySelectorAll('details[open]')].map(row => row.dataset.task));
   const focused = document.activeElement?.parentElement?.dataset.task;
@@ -38,12 +45,11 @@ function render(board) {
         for (const text of [task.block.why, task.block.needs, task.block.done, task.block.next]) {
           if (text) details.append(element('p', text));
         }
+        detailList(details, 'Response options', task.block.options);
+        detailList(details, 'Review checks',
+          task.block.checks?.map(check => `${check.state ?? 'open'} · ${check.text}`));
       }
-      if (task.steps?.length) {
-        const steps = element('ul');
-        for (const step of task.steps) steps.append(element('li', `${step.done ? '✓' : '○'} ${step.text}`));
-        details.append(steps);
-      }
+      detailList(details, 'Steps', task.steps?.map(step => `${step.done ? '✓' : '○'} ${step.text}`));
       row.append(summary, details);
       section.append(row);
     }
