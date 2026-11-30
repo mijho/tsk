@@ -127,14 +127,11 @@ impl SyncServer {
                 &format!("{}'s token is read-only: it cannot push ops", grant.actor),
             ),
             (Method::Post, "/ops") => self.post_ops(request, &grant.actor),
-            (Method::Get, "/phone/snapshot") if grant.scope != Scope::Read => {
-                text(403, "the phone board needs a read-only token")
+            (Method::Get, "/phone/snapshot") => {
+                let mut snapshot = phone::snapshot(self.authority.seq(), self.authority.state());
+                snapshot["can_write"] = (grant.scope == Scope::Write).into();
+                json(200, snapshot).with_header(header("Cache-Control", "no-store"))
             }
-            (Method::Get, "/phone/snapshot") => json(
-                200,
-                phone::snapshot(self.authority.seq(), self.authority.state()),
-            )
-            .with_header(header("Cache-Control", "no-store")),
             (Method::Get, "/snapshot") => json(
                 200,
                 serde_json::json!({

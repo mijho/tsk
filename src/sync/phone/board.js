@@ -64,7 +64,7 @@ function render(board, elapsed = 0) {
 async function request(current, path, signal) {
   const response = await fetch(path, {headers: current.headers, signal, cache: 'no-store', redirect: 'error'});
   if (response.status === 401 || response.status === 403) {
-    const error = new Error(response.status === 401 ? 'That token was not accepted.' : 'Use a read-only token for the phone board.');
+    const error = new Error(response.status === 401 ? 'That token was not accepted.' : 'That token does not have access.');
     error.signInAgain = true;
     throw error;
   }
