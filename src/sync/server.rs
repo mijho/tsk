@@ -679,7 +679,7 @@ mod tests {
     }
 
     #[test]
-    fn phone_shell_is_public_but_phone_snapshot_requires_read_scope() {
+    fn phone_shell_is_public_but_phone_snapshot_requires_a_token_and_reports_write_access() {
         let mut db = rusqlite::Connection::open_in_memory().unwrap();
         super::super::db::migrate(&mut db).unwrap();
         let reader = super::super::tokens::add(&db, "phone", Scope::Read).unwrap();
@@ -700,14 +700,12 @@ mod tests {
             200
         );
         assert_eq!(request(addr, None, "GET", "/phone/snapshot", "").0, 401);
-        assert_eq!(
-            request(addr, Some(&writer), "GET", "/phone/snapshot", "").0,
-            403
-        );
-        assert_eq!(
-            request(addr, Some(&reader), "GET", "/phone/snapshot", "").0,
-            200
-        );
+        for (token, can_write) in [(writer, true), (reader, false)] {
+            let (status, body) = request(addr, Some(&token), "GET", "/phone/snapshot", "");
+            assert_eq!(status, 200, "{body}");
+            let snapshot: serde_json::Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(snapshot["can_write"], can_write, "{body}");
+        }
         serving.join().unwrap();
     }
 
