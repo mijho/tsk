@@ -7,8 +7,8 @@ header { display: flex; justify-content: space-between; align-items: center; gap
 h1 { margin: .25rem 0; font-size: 1.4rem; }
 h1 span { font-size: 1rem; font-weight: normal; }
 form { display: grid; gap: .5rem; margin-block: 1.5rem; }
-button, input { font: inherit; min-height: 44px; padding: .5rem; color: inherit; background: Canvas; border: 1px solid; border-radius: .25rem; }
-input { width: 100%; min-width: 0; }
+button, input, select, textarea { font: inherit; min-height: 44px; padding: .5rem; color: inherit; background: Canvas; border: 1px solid; border-radius: .25rem; }
+input, textarea, select { width: 100%; min-width: 0; }
 button, summary { cursor: pointer; }
 :focus-visible { outline: 2px solid; outline-offset: 2px; }
 section { margin-block: 1.5rem; }

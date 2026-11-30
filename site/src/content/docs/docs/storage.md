@@ -79,7 +79,9 @@ Clients can subscribe to the shared server's `/events` stream to hear when new c
 
 ### Phone board
 
-Open the shared workspace's HTTPS address from your phone. Sign in with a read-only token from the maintainer. Tap a task to read its details, including review checks and blocked-task response options.
+Open the shared workspace's HTTPS address from your phone. Sign in with a workspace token from the maintainer. Tap a task to see review checks, blocked-task response options, and replies.
+
+A read-only token can view tasks. With a write token, add a task to the desk, change a task's status, or reply to an open block. Replies are saved to the block, not sent to an agent. If the phone can't confirm a save, check the board before retrying.
 
 The phone board flags an active claim after 24 hours. A stale flag never releases the task or changes its status or assignee.
 

@@ -1,7 +1,7 @@
 # Shared workspace: plan
 
 One tsk workspace shared by many hosts: agent VMs write offline, humans edit the same
-tasks at once, a PWA reads it from a phone. Design only; the work items live on the tsk
+tasks at once, a PWA reads and edits it from a phone. The work items live on the tsk
 board (thread `sync-*`), not here. Process: `docs/sync/PROCESS.md`.
 
 ## Decisions
@@ -104,7 +104,9 @@ depends on the terminal replica (T25).
   anything or change task status. Neither the CLI nor the board submits dispatches yet.
 - Endpoints: `POST /ops`, `GET /snapshot`, `GET /ops?after=N`, `GET /events` (SSE).
   `GET /` serves the public phone sign-in shell. The phone app fetches a board
-  projection from `/phone/snapshot` with a read-only token and follows `/events`.
+  projection from `/phone/snapshot` with either scope and follows `/events`.
+  A write token can submit status changes, block replies and desk quick-add to
+  `/phone/actions`. Status changes and replies require the visible task revision.
   The phone app keeps the token in memory and does not cache task data.
 - Tokens: `tsk-sync token add <config> <actor> [--read]` prints one once; the database
   keeps its SHA-256 hash, actor, and scope (`write` or `read`). Data endpoints need

@@ -26,7 +26,7 @@ first added in the same Unreleased section is not an entry: edit that entry inst
 - The shared server supports per-actor undo and refuses to reverse stale changes.
 - The shared server stores host-tagged dispatch records. The online CLI ignores records for other hosts and does not launch agents.
 - The shared server offers a resumable event stream so clients can hear about new changes without polling.
-- Open the installable phone board with a read-only token to follow shared tasks and tap into details without a terminal.
+- Open the installable phone board to follow shared tasks. A write token also lets you add tasks, reply to blocks, and change status.
 - Use `tsk claim T12` to start an open or ready shared task as yourself without racing another claimant or launching an agent.
 - The phone board flags shared claims after 24 hours without changing task status or assignment.
 

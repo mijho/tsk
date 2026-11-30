@@ -127,6 +127,10 @@ impl SyncServer {
                 &format!("{}'s token is read-only: it cannot push ops", grant.actor),
             ),
             (Method::Post, "/ops") => self.post_ops(request, &grant.actor),
+            (Method::Post, "/phone/actions") if grant.scope != Scope::Write => {
+                text(403, "This token cannot write.")
+            }
+            (Method::Post, "/phone/actions") => self.post_phone_action(request, &grant.actor),
             (Method::Get, "/phone/snapshot") => {
                 let mut snapshot = phone::snapshot(self.authority.seq(), self.authority.state());
                 snapshot["can_write"] = (grant.scope == Scope::Write).into();
@@ -143,6 +147,7 @@ impl SyncServer {
             (_, "/ops") => method_not_allowed("GET, POST"),
             (_, "/snapshot") => method_not_allowed("GET"),
             (_, "/phone/snapshot") => method_not_allowed("GET"),
+            (_, "/phone/actions") => method_not_allowed("POST"),
             (_, url) if url.starts_with("/ops?") => method_not_allowed("GET"),
             _ => text(404, "not found"),
         }
@@ -227,6 +232,39 @@ impl SyncServer {
                 self.events.publish(self.authority.seq());
                 json(200, serde_json::json!({ "results": results }))
             }
+            Err(error) => failed(&error),
+        }
+    }
+
+    fn post_phone_action(&mut self, request: &mut Request, actor: &str) -> Reply {
+        const LIMIT: u64 = 16 * 1024;
+        let mut body = Vec::new();
+        if request
+            .as_reader()
+            .take(LIMIT + 1)
+            .read_to_end(&mut body)
+            .is_err()
+        {
+            return text(400, "Could not read the action.");
+        }
+        if body.len() as u64 > LIMIT {
+            return text(413, "The action is too long.");
+        }
+        let Ok(action) = serde_json::from_slice::<phone::Action>(&body) else {
+            return text(400, "Invalid phone action.");
+        };
+        let op = match action.op(self.authority.state(), actor) {
+            Ok(op) => op,
+            Err(reason) => return text(409, reason),
+        };
+        match self.authority.submit(actor, &[op]) {
+            Ok(results) => match &results[0] {
+                crate::sync_client::OpResult::Accepted { seq, .. } => {
+                    self.events.publish(self.authority.seq());
+                    json(200, serde_json::json!({"seq": seq}))
+                }
+                crate::sync_client::OpResult::Rejected { reason, .. } => text(422, reason),
+            },
             Err(error) => failed(&error),
         }
     }
@@ -706,10 +744,8 @@ mod tests {
         serving.join().unwrap();
     }
 
-    /// Every data endpoint but `/health` needs one of the server's tokens, and pushing needs
-    /// write scope; the PWA's read token still reads.
     #[test]
-    fn phone_quick_add_requires_write_scope_and_creates_a_numbered_task() {
+    fn phone_actions_require_write_scope_and_use_current_task_revision() {
         let mut db = rusqlite::Connection::open_in_memory().unwrap();
         super::super::db::migrate(&mut db).unwrap();
         let reader = super::super::tokens::add(&db, "phone", Scope::Read).unwrap();
@@ -718,7 +754,7 @@ mod tests {
             SyncServer::bind("127.0.0.1:0".parse().unwrap(), Authority::load(db).unwrap()).unwrap();
         let addr = server.local_addr();
         let serving = std::thread::spawn(move || {
-            for _ in 0..4 {
+            for _ in 0..9 {
                 server.serve_one().unwrap();
             }
         });
@@ -737,9 +773,38 @@ mod tests {
         assert_eq!(inbox.len(), 1);
         assert_eq!(inbox[0]["number"], 1);
         assert_eq!(inbox[0]["title"], "from phone");
+        let task = &inbox[0];
+        let post = |action: serde_json::Value| {
+            request(
+                addr,
+                Some(&writer),
+                "POST",
+                "/phone/actions",
+                &action.to_string(),
+            )
+        };
+        let status = serde_json::json!({
+            "kind": "status", "task": task["id"], "revision": task["revision"], "to": "blocked",
+        });
+        assert_eq!(post(status.clone()).0, 200);
+        assert_eq!(post(status).0, 409);
+        let (_, body) = request(addr, Some(&reader), "GET", "/phone/snapshot", "");
+        let snapshot: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let task = &snapshot["sections"][0]["tasks"][0];
+        let reply = serde_json::json!({
+            "kind": "reply", "task": task["id"], "revision": task["revision"], "text": "go ahead",
+        });
+        assert_eq!(post(reply).0, 200);
+        let (_, body) = request(addr, Some(&reader), "GET", "/phone/snapshot", "");
+        let snapshot: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let replies = &snapshot["sections"][0]["tasks"][0]["block"]["replies"];
+        assert_eq!(replies[0]["text"], "go ahead");
+        assert_eq!(replies[0]["by"], "you");
         serving.join().unwrap();
     }
 
+    /// Every data endpoint but `/health` needs one of the server's tokens, and pushing needs
+    /// write scope; the PWA's read token still reads.
     #[test]
     fn requests_need_a_token_and_pushing_needs_write_scope() {
         let mut db = rusqlite::Connection::open_in_memory().unwrap();
