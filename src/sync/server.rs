@@ -709,6 +709,38 @@ mod tests {
     /// Every data endpoint but `/health` needs one of the server's tokens, and pushing needs
     /// write scope; the PWA's read token still reads.
     #[test]
+    fn phone_quick_add_requires_write_scope_and_creates_a_numbered_task() {
+        let mut db = rusqlite::Connection::open_in_memory().unwrap();
+        super::super::db::migrate(&mut db).unwrap();
+        let reader = super::super::tokens::add(&db, "phone", Scope::Read).unwrap();
+        let writer = super::super::tokens::add_owner(&db).unwrap();
+        let mut server =
+            SyncServer::bind("127.0.0.1:0".parse().unwrap(), Authority::load(db).unwrap()).unwrap();
+        let addr = server.local_addr();
+        let serving = std::thread::spawn(move || {
+            for _ in 0..4 {
+                server.serve_one().unwrap();
+            }
+        });
+        let add = r#"{"kind":"quick_add","title":"from phone"}"#;
+        assert_eq!(request(addr, None, "POST", "/phone/actions", add).0, 401);
+        assert_eq!(
+            request(addr, Some(&reader), "POST", "/phone/actions", add).0,
+            403
+        );
+        let (status, body) = request(addr, Some(&writer), "POST", "/phone/actions", add);
+        assert_eq!(status, 200, "{body}");
+        let (status, body) = request(addr, Some(&reader), "GET", "/phone/snapshot", "");
+        assert_eq!(status, 200, "{body}");
+        let snapshot: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let inbox = snapshot["sections"][3]["tasks"].as_array().unwrap();
+        assert_eq!(inbox.len(), 1);
+        assert_eq!(inbox[0]["number"], 1);
+        assert_eq!(inbox[0]["title"], "from phone");
+        serving.join().unwrap();
+    }
+
+    #[test]
     fn requests_need_a_token_and_pushing_needs_write_scope() {
         let mut db = rusqlite::Connection::open_in_memory().unwrap();
         super::super::db::migrate(&mut db).unwrap();
