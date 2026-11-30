@@ -649,7 +649,40 @@ mod tests {
         serving.join().expect("server thread");
     }
 
-    /// Every endpoint but `/health` needs one of the server's tokens, and pushing needs
+    #[test]
+    fn phone_shell_is_public_but_phone_snapshot_requires_read_scope() {
+        let mut db = rusqlite::Connection::open_in_memory().unwrap();
+        super::super::db::migrate(&mut db).unwrap();
+        let reader = super::super::tokens::add(&db, "phone", Scope::Read).unwrap();
+        let writer = super::super::tokens::add_owner(&db).unwrap();
+        let authority = Authority::load(db).unwrap();
+        let mut server = SyncServer::bind("127.0.0.1:0".parse().unwrap(), authority).unwrap();
+        let addr = server.local_addr();
+        let serving = std::thread::spawn(move || {
+            for _ in 0..5 {
+                server.serve_one().unwrap();
+            }
+        });
+        let (status, html) = raw(addr, "", "GET", "/", "");
+        assert_eq!(status, 200);
+        assert!(html.contains("/phone/manifest.webmanifest"));
+        assert_eq!(
+            raw(addr, "", "GET", "/phone/manifest.webmanifest", "").0,
+            200
+        );
+        assert_eq!(request(addr, None, "GET", "/phone/snapshot", "").0, 401);
+        assert_eq!(
+            request(addr, Some(&writer), "GET", "/phone/snapshot", "").0,
+            403
+        );
+        assert_eq!(
+            request(addr, Some(&reader), "GET", "/phone/snapshot", "").0,
+            200
+        );
+        serving.join().unwrap();
+    }
+
+    /// Every data endpoint but `/health` needs one of the server's tokens, and pushing needs
     /// write scope; the PWA's read token still reads.
     #[test]
     fn requests_need_a_token_and_pushing_needs_write_scope() {
