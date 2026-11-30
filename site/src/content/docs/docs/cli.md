@@ -278,7 +278,9 @@ Times such as `at` are `[seconds, nanoseconds]` since the Unix epoch.
 tsk claim T12
 ```
 
-The server starts the task and assigns it to your signed-in actor in one change. It never launches an agent. Only active, open or ready tasks with no unfinished prerequisites can be claimed. Your actor must be a valid assignee name.
+The server starts the task and assigns it to your signed-in actor in one change. It never launches an agent. Only active, open or ready tasks with no unfinished prerequisites can be claimed.
+
+Your token's actor must already be a valid lowercase assignee name. The alias `me` cannot claim a task.
 
 If two people claim at once, only one succeeds. Claiming requires a connection and is never queued. Later edits can still queue offline.
 

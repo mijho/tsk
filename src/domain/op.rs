@@ -480,14 +480,23 @@ impl DomainState {
                         prerequisites,
                     });
                 }
-                let assignee = super::normalize_thread(actor)
-                    .ok()
-                    .filter(|name| name != "me" && (name != super::OWNER || actor == super::OWNER))
-                    .ok_or(ApplyError::InvalidIntent(
-                        "invalid-assignee: your actor is not a valid assignee name",
-                    ))?;
+                if actor == "me" || super::normalize_thread(actor).as_deref() != Ok(actor) {
+                    return Err(ApplyError::InvalidIntent(
+                        "invalid-assignee: claim requires a canonical lowercase actor other than `me`",
+                    ));
+                }
+                // An agent and a person can share a name. Preserve the old kind in the
+                // paper trail, even when the spelling of the assignee hasn't changed.
+                let previous = target.assigned().map(|assignee| {
+                    if assignee.kind.is_agent() {
+                        format!("{} (agent)", assignee.name)
+                    } else {
+                        assignee.name
+                    }
+                });
                 self.set_status_by(*task, HumanStatus::Started, actor)?;
-                self.restore_assignee(*task, Some(assignee), super::AssigneeKind::Person)?;
+                self.restore_assignee(*task, Some(actor.into()), super::AssigneeKind::Person)?;
+                self.record_sync_replaced_fields(*task, vec![(SharedField::Assignee, previous)])?;
                 true
             }
             Intent::SetStatus {
@@ -699,10 +708,7 @@ impl DomainState {
                 fields = vec![SharedField::Assignee];
                 tasks
             }
-            Intent::Claim { task } => {
-                fields = vec![SharedField::Assignee];
-                std::slice::from_ref(task)
-            }
+
             Intent::SetBase { tasks, .. } => {
                 fields = vec![SharedField::Base];
                 tasks
