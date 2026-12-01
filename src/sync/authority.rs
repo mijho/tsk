@@ -21,6 +21,37 @@ pub struct Authority {
 }
 
 impl Authority {
+    /// Seed a fresh migrated database without fabricating accepted operations.
+    pub(super) fn import_baseline(db: &mut Connection, state: &DomainState) -> Result<(), DbError> {
+        if state.format_version() != STORE_FORMAT_VERSION {
+            return Err(DbError::Corrupt(
+                "import needs the current board format".into(),
+            ));
+        }
+        let json = serde_json::to_string(state).map_err(DbError::Json)?;
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let occupied: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM baseline UNION ALL SELECT 1 FROM projection
+                UNION ALL SELECT 1 FROM ops UNION ALL SELECT 1 FROM rejections
+                UNION ALL SELECT 1 FROM counters UNION ALL SELECT 1 FROM tokens
+                UNION ALL SELECT 1 FROM sqlite_sequence WHERE name = 'ops')",
+            [],
+            |row| row.get(0),
+        )?;
+        if occupied {
+            return Err(DbError::Corrupt(
+                "import destination is not a fresh authority".into(),
+            ));
+        }
+        tx.execute("INSERT INTO baseline (id, state) VALUES (1, ?1)", [&json])?;
+        tx.execute(
+            "INSERT INTO projection (id, seq, state) VALUES (1, 0, ?1)",
+            [&json],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Load the projection from a migrated database; an empty one starts from nothing.
     pub fn load(db: Connection) -> Result<Self, DbError> {
         let row: Option<(i64, String)> = db
@@ -435,25 +466,15 @@ mod tests {
     #[test]
     fn projection_rebuild_keeps_the_imported_baseline() {
         let db = TempDb::new();
-        let authority = db.authority();
         let imported = Uuid::new_v4();
         let mut baseline = DomainState::new();
         baseline.apply(&create(imported, "imported task")).unwrap();
         baseline.assign_numbers_for_persistence();
-        let state = serde_json::to_string(&baseline).unwrap();
-        authority
-            .db
-            .execute("INSERT INTO baseline (id, state) VALUES (1, ?1)", [&state])
-            .expect("store the durable baseline");
-        authority
-            .db
-            .execute(
-                "INSERT INTO projection (id, seq, state) VALUES (1, 0, ?1)",
-                [&state],
-            )
-            .unwrap();
+        let mut connection = super::super::db::open(&db.0).unwrap();
+        Authority::import_baseline(&mut connection, &baseline).unwrap();
+        assert!(Authority::import_baseline(&mut connection, &DomainState::new()).is_err());
+        drop(connection);
         let next = Uuid::new_v4();
-        drop(authority);
         let mut authority = db.authority();
         let result = authority
             .submit("you", &[create(next, "created after import")])
