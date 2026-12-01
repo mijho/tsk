@@ -62,6 +62,7 @@ token = "replace-with-your-token"
 - Use HTTPS. Plain HTTP is allowed only for a loopback IP address.
 - The endpoint selects the workspace. The server hosts one workspace and does not check the configured workspace UUID.
 - Use the same project UUID on each host, with that host's absolute path. Map every project used by the workspace. Only project UUIDs, not these paths, are sent to the server.
+- A maintainer can import a frozen local board into a new workspace with `tsk-sync import`. The import keeps task IDs, numbers, and paper trails. Keep the original copy for hard trash, local undo, and launch records.
 - Use the actor your token was issued for. Online, `you` and `me` refer to the maintainer, not the local `[board] me` name.
 - Online mode is CLI-only. When the server confirms a completion, it starts ready tasks whose final prerequisite is done. Status changes do not launch agents. Dispatch, reply delivery, backup, and restore from local trash are unavailable.
 - The shared server accepts undo requests only for the signed-in actor's own reversible actions. It refuses to reverse a task that has changed since. The online CLI does not expose an undo command.

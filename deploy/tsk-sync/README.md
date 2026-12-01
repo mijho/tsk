@@ -1,6 +1,6 @@
 # tsk-sync on a VM
 
-This setup runs a fresh workspace. It does not read or migrate an existing `tsk.json`.
+This setup can start an empty workspace or import a frozen copy of a local board.
 
 1. Build `tsk-sync` with `cargo build --release --features sync-server --bin tsk-sync`.
    Install it at `/usr/local/bin/tsk-sync`. Install Nginx and the `sqlite3` CLI.
@@ -33,6 +33,24 @@ The daily SQLite online backup goes to `/var/lib/tsk-sync/backups/`. The timer r
 roughly two weeks. A backup contains tasks and bearer-token hashes. Don't put it in Git
 or make it available through the HTTP proxy. Copy it to an approved private off-VM
 backup destination; the timer only produces the local copy.
+
+## Import a local board
+
+1. Stop local writers for the final copy. Put `tsk.json` and its sibling `trash.jsonl`,
+   if present, in a private directory. Keep these files even after import.
+2. List every stored project path with its workspace UUID in a private JSON file.
+   The format is an array of pairs, for example
+   `[["/home/me/project", "206cb4b1-dcc1-42aa-850a-9cee98a90821"]]`.
+   Use `[]` for a desk-only board.
+3. Point a separate server config at a database path that does not exist. Run
+   `tsk-sync import <config.toml> <frozen-tsk.json> <project-map.json>` before starting
+   that authority or issuing tokens. The command never merges into an existing database.
+4. Test the import and a backup restore on loopback. Use fresh client state directories,
+   a fresh workspace UUID, and the same project UUIDs in each client's mapping.
+
+The import keeps task IDs, numbers, and paper trails. Hard trash, local undo, and launch
+records stay in the private local copy. The local terminal board does not become a shared
+terminal board. Do not let local and shared clients write to separate copies after cutover.
 
 ## Restore rehearsal
 

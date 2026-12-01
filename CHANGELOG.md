@@ -29,6 +29,7 @@ first added in the same Unreleased section is not an entry: edit that entry inst
 - Open the installable phone board to follow shared tasks. A write token also lets you add tasks, reply to blocks, and change status.
 - Use `tsk claim T12` to start an open or ready shared task as yourself without racing another claimant or launching an agent.
 - The phone board flags shared claims after 24 hours without changing task status or assignment.
+- Import a frozen local board into a new shared workspace while keeping task IDs, numbers, and paper trails.
 
 ### Changed
 

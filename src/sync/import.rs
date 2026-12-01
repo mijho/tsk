@@ -128,3 +128,58 @@ fn prepare(
     state.clear_merge_bases();
     Ok(state)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::{HumanStatus, ProvenanceOrigin, TaskScope};
+
+    #[test]
+    fn remaps_project_keys_without_changing_task_data_and_reserves_trash_numbers() {
+        let mut source = DomainState::new();
+        let path = if cfg!(windows) {
+            r"C:\local\project"
+        } else {
+            "/local/project"
+        };
+        let id = source
+            .create(
+                "from the board",
+                None,
+                TaskScope::Project { path: path.into() },
+                ProvenanceOrigin::Manual,
+                None,
+            )
+            .unwrap();
+        source.assign_numbers_for_persistence();
+        source.set_project_title(path, "Imported project").unwrap();
+        source.set_status(id, HumanStatus::Done).unwrap();
+        source.clear_merge_bases();
+        let mut expected = serde_json::to_value(source.get(id).unwrap()).unwrap();
+        let project = Uuid::new_v4();
+        let trash = serde_json::json!({"task": {"id": Uuid::new_v4(), "number": 99}});
+        let wire = prepare(
+            source.clone(),
+            vec![(path.into(), project)],
+            &trash.to_string(),
+        )
+        .unwrap();
+        expected["scope"]["project"]["path"] = project.to_string().into();
+        assert_eq!(
+            serde_json::to_value(wire.get(id).unwrap()).unwrap(),
+            expected
+        );
+        assert_eq!(
+            wire.project_title(&project.to_string()),
+            Some("Imported project")
+        );
+        assert_eq!(wire.next_task_number, 100);
+        assert!(prepare(source.clone(), vec![], "").is_err());
+        assert!(prepare(
+            source,
+            vec![(path.into(), project), (path.into(), project)],
+            ""
+        )
+        .is_err());
+    }
+}
