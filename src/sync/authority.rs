@@ -417,6 +417,30 @@ mod tests {
         )
     }
 
+    #[test]
+    fn projection_rebuild_keeps_the_imported_baseline() {
+        let db = TempDb::new();
+        let mut authority = db.authority();
+        let imported = Uuid::new_v4();
+        let mut baseline = DomainState::new();
+        baseline.apply(&create(imported, "imported task")).unwrap();
+        baseline.assign_numbers_for_persistence();
+        let state = serde_json::to_string(&baseline).unwrap();
+        authority
+            .db
+            .execute("INSERT INTO baseline (id, state) VALUES (1, ?1)", [&state])
+            .expect("store the durable baseline");
+        authority
+            .db
+            .execute(
+                "INSERT INTO projection (id, seq, state) VALUES (1, 0, ?1)",
+                [&state],
+            )
+            .unwrap();
+        authority.rebuild_projection().unwrap();
+        assert_eq!(authority.state().get(imported).unwrap().number, Some(1));
+    }
+
     fn start(task: Uuid) -> Op {
         Op::local(
             "you",
