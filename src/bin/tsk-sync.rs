@@ -4,11 +4,12 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use tsk_tui::sync::tokens::{self, Scope};
-use tsk_tui::sync::{authority::Authority, config::Config, db, server::SyncServer};
+use tsk_tui::sync::{authority::Authority, config::Config, db, import, server::SyncServer};
 
 const USAGE: &str = "\
 usage: tsk-sync migrate <config.toml>
        tsk-sync serve <config.toml>
+       tsk-sync import <config.toml> <frozen-tsk.json> <project-map.json>
        tsk-sync token add <config.toml> <actor> [--read]
        tsk-sync token add <config.toml> --owner
        tsk-sync token list <config.toml>
@@ -18,6 +19,7 @@ usage: tsk-sync migrate <config.toml>
 enum Command {
     Migrate,
     Serve,
+    Import { source: PathBuf, mapping: PathBuf },
     TokenAdd { actor: String, scope: Scope },
     TokenAddOwner,
     TokenList,
@@ -29,6 +31,13 @@ fn parse(args: &[String]) -> Option<(Command, PathBuf)> {
     let (command, config) = match words.as_slice() {
         ["migrate", config] => (Command::Migrate, config),
         ["serve", config] => (Command::Serve, config),
+        ["import", config, source, mapping] => (
+            Command::Import {
+                source: (*source).into(),
+                mapping: (*mapping).into(),
+            },
+            config,
+        ),
         ["token", "add", config, "--owner"] => (Command::TokenAddOwner, config),
         ["token", "add", config, actor] => (
             Command::TokenAdd {
@@ -73,6 +82,11 @@ fn main() -> ExitCode {
 
 fn run(command: Command, config: &Path) -> Result<(), Box<dyn std::error::Error>> {
     let config = Config::load(config)?;
+    if let Command::Import { source, mapping } = command {
+        let count = import::import_board(&source, &mapping, &config.database)?;
+        println!("tsk-sync: imported {count} board rows");
+        return Ok(());
+    }
     let connection = db::open(&config.database)?;
     match command {
         Command::Migrate => println!(
@@ -107,6 +121,7 @@ fn run(command: Command, config: &Path) -> Result<(), Box<dyn std::error::Error>
             }
             println!("tsk-sync: revoked {revoked} token(s) for {actor}");
         }
+        Command::Import { .. } => unreachable!("handled without opening an existing database"),
     }
     Ok(())
 }

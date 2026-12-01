@@ -912,17 +912,32 @@ impl TaskStore {
             return Ok(DomainState::new());
         }
         let data = fs::read_to_string(&file)?;
-        let found = peek_format_version(&data)?;
+        Self::decode_document(&data, supported, migrations)
+    }
+
+    /// Decode an explicit frozen board document without touching its directory.
+    #[cfg(feature = "sync-server")]
+    pub(crate) fn read_import_source(path: &Path) -> Result<DomainState, StoreError> {
+        let data = fs::read_to_string(path)?;
+        Self::decode_document(&data, STORE_FORMAT_VERSION, migrate)
+    }
+
+    fn decode_document(
+        data: &str,
+        supported: u32,
+        migrations: fn(serde_json::Value, u32) -> Result<serde_json::Value, StoreError>,
+    ) -> Result<DomainState, StoreError> {
+        let found = peek_format_version(data)?;
         // Pre-versioned (0) and newer-than-supported documents are both refused.
         if found == 0 || found > supported {
             return Err(StoreError::UnsupportedFormat { found, supported });
         }
         if found < supported {
-            let document: serde_json::Value = serde_json::from_str(&data)?;
+            let document: serde_json::Value = serde_json::from_str(data)?;
             let migrated = migrations(document, found)?;
             return Ok(serde_json::from_value(migrated)?);
         }
-        let state = serde_json::from_str(&data)?;
+        let state = serde_json::from_str(data)?;
         Ok(state)
     }
 
