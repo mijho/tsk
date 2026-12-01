@@ -62,6 +62,11 @@ const MIGRATIONS: &[&str] = &[
     "ALTER TABLE ops ADD COLUMN inverse TEXT;
      ALTER TABLE ops ADD COLUMN compensation TEXT;
      CREATE INDEX ops_actor_undo ON ops (actor, seq) WHERE inverse IS NOT NULL;",
+    // v6: an imported workspace starts with a durable sequence-zero baseline.
+    "CREATE TABLE baseline (
+         id INTEGER PRIMARY KEY CHECK (id = 1),
+         state TEXT NOT NULL
+     ) STRICT;",
 ];
 
 /// The schema version this build writes.
@@ -206,6 +211,7 @@ mod tests {
         assert_eq!(
             tables(&connection),
             [
+                "baseline",
                 "counters",
                 "meta",
                 "ops",

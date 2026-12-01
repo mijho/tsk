@@ -48,9 +48,24 @@ impl Authority {
         Ok(authority)
     }
 
-    /// Rebuild older projections from the accepted log before serving the current format.
+    /// Rebuild older projections from the baseline and accepted log.
     fn rebuild_projection(&mut self) -> Result<(), DbError> {
-        let mut state = DomainState::new();
+        let baseline: Option<String> = self
+            .db
+            .query_row("SELECT state FROM baseline WHERE id = 1", [], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        let mut state: DomainState = match baseline {
+            Some(json) => serde_json::from_str(&json).map_err(DbError::Json)?,
+            None => DomainState::new(),
+        };
+        if state.format_version() != STORE_FORMAT_VERSION {
+            return Err(DbError::Corrupt(format!(
+                "unsupported baseline format {}",
+                state.format_version()
+            )));
+        }
         let mut cursor = 0;
         while cursor < self.seq {
             let page = self.ops_after(cursor, 256)?;
@@ -420,7 +435,7 @@ mod tests {
     #[test]
     fn projection_rebuild_keeps_the_imported_baseline() {
         let db = TempDb::new();
-        let mut authority = db.authority();
+        let authority = db.authority();
         let imported = Uuid::new_v4();
         let mut baseline = DomainState::new();
         baseline.apply(&create(imported, "imported task")).unwrap();
@@ -437,8 +452,16 @@ mod tests {
                 [&state],
             )
             .unwrap();
+        let next = Uuid::new_v4();
+        drop(authority);
+        let mut authority = db.authority();
+        let result = authority
+            .submit("you", &[create(next, "created after import")])
+            .unwrap();
+        assert!(matches!(result.as_slice(), [OpResult::Accepted { .. }]));
         authority.rebuild_projection().unwrap();
         assert_eq!(authority.state().get(imported).unwrap().number, Some(1));
+        assert_eq!(authority.state().get(next).unwrap().number, Some(2));
     }
 
     fn start(task: Uuid) -> Op {
