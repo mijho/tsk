@@ -59,3 +59,6 @@ mod sync_outbox;
 mod trash_store;
 mod v1_keymap_guard;
 mod wide_task_split;
+
+#[cfg(all(unix, feature = "sync-server"))]
+mod sync_db_process;
