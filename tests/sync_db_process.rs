@@ -66,9 +66,15 @@ fn accepted_writes_survive_a_token_command_and_reopen() {
         String::from_utf8_lossy(&output.stderr)
     );
     let second = write(&mut authority);
+    let shell = Command::new("sqlite3").arg(&path).arg("select 1").output();
+    if let Ok(output) = shell {
+        assert!(output.status.success());
+    }
+    let third = write(&mut authority);
     drop(authority);
     let reopened = Authority::load(db::open(&path).unwrap()).unwrap();
-    assert_eq!(reopened.seq(), 2);
+    assert_eq!(reopened.seq(), 3);
     assert!(reopened.state().get(first).is_some());
     assert!(reopened.state().get(second).is_some());
+    assert!(reopened.state().get(third).is_some());
 }
