@@ -73,6 +73,7 @@ jobs:
           cargo test --features sync-server --lib sync_client::
           cargo test --features sync-server --lib cli::online::
           cargo test --features sync-server --test integration sync_outbox::
+          cargo test --features sync-server --test integration sync_db_process::
 
       - name: Packaging contract tests
         if: steps.changes.outputs.rust == 'true' && runner.os != 'Windows'

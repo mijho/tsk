@@ -34,6 +34,9 @@ roughly two weeks. A backup contains tasks and bearer-token hashes. Don't put it
 or make it available through the HTTP proxy. Copy it to an approved private off-VM
 backup destination; the timer only produces the local copy.
 
+On Unix, the authority database must be a private regular file. If startup refuses its
+permissions, stop the authority and set the file to mode `0600` before starting it again.
+
 ## Import a local board
 
 1. Stop local writers for the final copy. Put `tsk.json` and its sibling `trash.jsonl`,

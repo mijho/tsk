@@ -114,23 +114,57 @@ impl From<rusqlite::Error> for DbError {
 /// Open (creating it if needed) and migrate the database at `path`.
 pub fn open(path: &Path) -> Result<Connection, DbError> {
     #[cfg(unix)]
-    let file = crate::fsperm::open_lock_file(path).map_err(DbError::Io)?;
-    let mut connection = Connection::open(path)?;
+    prepare_private_file(path)?;
+    let mut connection = Connection::open_with_flags(
+        path,
+        rusqlite::OpenFlags::default() | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )?;
     // Refuse a newer database before changing anything about it, journal mode included.
     check_version(&connection)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = file.metadata().map_err(DbError::Io)?.permissions().mode();
-        if mode & 0o177 != 0 {
-            file.set_permissions(std::fs::Permissions::from_mode(mode & 0o600))
-                .map_err(DbError::Io)?;
-        }
-    }
+
     connection.pragma_update(None, "journal_mode", "WAL")?;
     connection.pragma_update(None, "foreign_keys", true)?;
     migrate(&mut connection)?;
     Ok(connection)
+}
+
+#[cfg(unix)]
+fn prepare_private_file(path: &Path) -> Result<(), DbError> {
+    use std::fs;
+    use std::io::ErrorKind;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+
+    // Closing a non-SQLite descriptor for this inode can drop SQLite's POSIX locks.
+    // In the common case of a private existing file, only inspect its metadata.
+    match fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+    {
+        Ok(_) => return Ok(()),
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(DbError::Io(error)),
+    }
+    let metadata = fs::symlink_metadata(path).map_err(DbError::Io)?;
+    if !metadata.is_file() {
+        return Err(DbError::Corrupt(
+            "authority database must be a regular file".into(),
+        ));
+    }
+    if metadata.permissions().mode() & 0o177 != 0 {
+        // Do not change a newer database's mode. Require explicit offline permission
+        // repair instead of opening another descriptor while the authority might run.
+        let probe = Connection::open_with_flags(
+            path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )?;
+        check_version(&probe)?;
+        return Err(DbError::Corrupt(
+            "authority database is not private; stop the authority and set mode 0600".into(),
+        ));
+    }
+    Ok(())
 }
 
 /// The database's schema version, refusing one newer than this build.
@@ -190,6 +224,13 @@ mod tests {
             assert_eq!(mode & 0o777, 0o600, "{file}");
         }
         drop(connection);
+        let path = dir.join("authority.db");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(matches!(open(&path), Err(DbError::Corrupt(reason)) if reason.contains("0600")));
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o644
+        );
     }
 
     fn tables(connection: &Connection) -> Vec<String> {
